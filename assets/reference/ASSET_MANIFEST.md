@@ -13,8 +13,11 @@
 | `character/ortho_right.png` | `2048×2048` | `RGBA` | 正交**人物右侧面**（朝左；展示浅粉花补丁 + 薄荷蓝绿串珠花夹与右靴外侧黑条银扣） |
 | `character/turnaround_4view.png` | `4960×2048` | `RGBA` | 以上 4 张正交单图按头顶猫耳尖至鞋底统一基线（`y = 104..1944`，误差 `0 px`）无损拼合的四视图 |
 | `character/detail_and_expressions.png` | `2720×1530` | `RGBA` | 4 个核心表情头贴参考（开心眯眼笑、甜美微笑、眨眼 wink、惊讶张嘴）+ 4 组 3D 贴图材质特写 |
+| `character/expr_wink.png` | `2048×2048` | `RGBA` | 独立高清正面头肩 wink 表情资产（左右居中误差 `1 px`，便于 3D 眼部贴图与 blendshape 参考） |
+| `character/pose_singing_eyes_closed.png` | `1752×2336` | `RGBA` | 全身闭眼陶醉唱歌姿态（手持同款 `microphone_3q` + 左手捧心，与 `hero_energetic` 外框误差仅 `1 px`） |
 | `props/keyboard_3q.png` | `2336×1752` | `RGBA` | 卡通电子琴 `3/4` 主视角（猫耳谱架、双 X 支架、标准 `2-3-2-3-2` 黑键分组） |
 | `props/drum_kit_3q.png` | `2336×1752` | `RGBA` | 卡通 5 鼓迷你架子鼓观众正面 `3/4` 主视角（无遮挡猫耳星星底鼓正面、后置柔粉圆鼓凳与鼓棒） |
+| `props/microphone_3q.png` | `2048×2048` | `RGBA` | 亮粉闪钻无线手持舞台麦克风纯道具（玫粉网头 + 银钻中环 + 冰蓝小星星 + 收窄尾盖，无手） |
 
 ## 关键建模与贴图备忘
 
