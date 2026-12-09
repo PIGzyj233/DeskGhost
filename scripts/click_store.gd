@@ -5,6 +5,7 @@ const STATE_PATH := "user://state.json"
 const SAVE_DEBOUNCE_MSEC := 2000
 const MIN_SCALE := 0.5
 const MAX_SCALE := 2.0
+const VALID_STAGE_MODES := ["idle", "sing", "keyboard", "drums"]
 
 var total: int = 0
 var daily: Dictionary = {}
@@ -12,6 +13,7 @@ var last_vrm_path: String = ""
 var count_all_buttons: bool = true
 var window_position: Vector2i = Vector2i(-1, -1)
 var model_scale: float = 1.0
+var stage_mode: String = "idle"
 
 var _dirty: bool = false
 var _dirty_since_msec: int = 0
@@ -40,6 +42,8 @@ func load_state() -> void:
 	count_all_buttons = bool(data.get("count_all_buttons", true))
 	last_vrm_path = str(data.get("last_vrm_path", ""))
 	model_scale = clampf(float(data.get("model_scale", 1.0)), MIN_SCALE, MAX_SCALE)
+	var raw_mode := str(data.get("stage_mode", "idle"))
+	stage_mode = raw_mode if VALID_STAGE_MODES.has(raw_mode) else "idle"
 
 	daily.clear()
 	var raw_daily: Variant = data.get("daily", {})
@@ -101,6 +105,14 @@ func set_model_scale(value: float) -> void:
 		mark_dirty()
 
 
+func set_stage_mode(mode: String) -> void:
+	var normalized := mode if VALID_STAGE_MODES.has(mode) else "idle"
+	if stage_mode != normalized:
+		stage_mode = normalized
+		mark_dirty()
+		flush()
+
+
 func mark_dirty() -> void:
 	if not _dirty:
 		_dirty = true
@@ -122,6 +134,7 @@ func flush() -> void:
 		"count_all_buttons": count_all_buttons,
 		"window_position": [window_position.x, window_position.y],
 		"model_scale": snappedf(model_scale, 0.01),
+		"stage_mode": stage_mode,
 	}
 	var tmp_path := STATE_PATH + ".tmp"
 	var file := FileAccess.open(tmp_path, FileAccess.WRITE)

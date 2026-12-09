@@ -7,15 +7,28 @@ enum MenuId {
 	RESET_TODAY = 4,
 	OPEN_DATA_DIR = 5,
 	QUIT = 6,
+	MODE_IDLE = 10,
+	MODE_SING = 11,
+	MODE_KEYBOARD = 12,
+	MODE_DRUMS = 13,
 }
 
+const STAGE_MENU_ITEMS := [
+	{"id": MenuId.MODE_IDLE, "mode": "idle", "label": "待机"},
+	{"id": MenuId.MODE_SING, "mode": "sing", "label": "手持唱歌"},
+	{"id": MenuId.MODE_KEYBOARD, "mode": "keyboard", "label": "弹电子琴"},
+	{"id": MenuId.MODE_DRUMS, "mode": "drums", "label": "打架子鼓"},
+]
+
+const COMPACT_WINDOW_SIZE := Vector2i(360, 440)
+const WIDE_WINDOW_SIZE := Vector2i(480, 440)
+const LOOK_RANGE_X_PX := 420.0
+const LOOK_RANGE_Y_PX := 320.0
 const PET_PADDING_PX := 26.0
 const HUD_PADDING_PX := 10.0
 const SCREEN_MARGIN_PX := 24
 const IDLE_BOB_AMPLITUDE := 0.018
 const IDLE_BOB_SPEED := 2.1
-const CLICK_HOP_HEIGHT := 0.055
-const CLICK_SQUASH := 0.075
 
 @onready var _camera: Camera3D = $Camera3D
 @onready var _pet_pivot: Node3D = $PetPivot
@@ -30,6 +43,8 @@ const CLICK_SQUASH := 0.075
 @onready var _file_dialog: FileDialog = $VrmFileDialog
 
 var _store := ClickStore.new()
+var _animator := PetAnimator.new()
+var _pet_stage: PetStage = null
 var _current_model: Node3D = null
 var _model_bounds := AABB(Vector3(-0.4, 0.12, -0.4), Vector3(0.8, 1.4, 0.8))
 var _dot_style := StyleBoxFlat.new()
@@ -38,7 +53,6 @@ var _tray_icon: StatusIndicator = null
 var _dragging: bool = false
 var _drag_offset := Vector2i.ZERO
 var _idle_time: float = 0.0
-var _bounce: float = 0.0
 var _counter_pulse: float = 0.0
 var _toast_remaining: float = 0.0
 var _last_date_key: String = ""
@@ -51,8 +65,12 @@ func _ready() -> void:
 	_configure_window()
 	_setup_status_dot()
 
+	_pet_stage = PetStage.new()
+	add_child(_pet_stage)
+
 	_store.load_state()
 	_last_date_key = ClickStore.today_key()
+	_apply_stage_window_size(_store.stage_mode, false)
 	_apply_window_position()
 	_apply_model_scale()
 	_refresh_counter_labels()
@@ -63,6 +81,7 @@ func _ready() -> void:
 	get_window().files_dropped.connect(_on_files_dropped)
 
 	_click_listener.click_received.connect(_on_global_click)
+	_click_listener.key_pressed.connect(_on_global_key)
 	_click_listener.status_changed.connect(_on_hook_status_changed)
 	_click_listener.start()
 
@@ -72,14 +91,15 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_idle_time += delta
-	_bounce = maxf(0.0, _bounce - delta * 6.5)
 	_counter_pulse = maxf(0.0, _counter_pulse - delta * 8.0)
 
-	var bob := sin(_idle_time * IDLE_BOB_SPEED) * IDLE_BOB_AMPLITUDE
-	var hop := sin(_bounce * PI) * CLICK_HOP_HEIGHT
-	var stretch := sin(_bounce * PI * 2.0) * CLICK_SQUASH * _bounce
-	_pet_pivot.position.y = bob + hop
-	_pet_pivot.scale = Vector3(1.0 - stretch * 0.6, 1.0 + stretch, 1.0 - stretch * 0.6)
+	var is_wide_instrument := _animator.mode == "keyboard" or _animator.mode == "drums"
+	_pet_pivot.position.y = sin(_idle_time * IDLE_BOB_SPEED) * IDLE_BOB_AMPLITUDE * (0.45 if is_wide_instrument else 1.0)
+	_pet_pivot.scale = Vector3.ONE
+
+	_animator.update(delta, _compute_look_target())
+	if _pet_stage != null:
+		_pet_stage.update(delta)
 
 	var pulse_scale := 1.0 + sin(_counter_pulse * PI) * 0.14
 	_today_value.pivot_offset = _today_value.size * 0.5
@@ -165,6 +185,10 @@ func _setup_status_dot() -> void:
 
 func _setup_context_menu() -> void:
 	_context_menu.clear()
+	for entry in STAGE_MENU_ITEMS:
+		_context_menu.add_radio_check_item(str(entry["label"]), int(entry["id"]))
+	_update_stage_menu_checks()
+	_context_menu.add_separator()
 	_context_menu.add_item("加载 .vrm 模型…", MenuId.LOAD_VRM)
 	_context_menu.add_separator()
 	_context_menu.add_check_item("统计全部鼠标键（左/右/中）", MenuId.TOGGLE_ALL_BUTTONS)
@@ -193,6 +217,7 @@ func _setup_tray_icon() -> void:
 
 
 func _open_context_menu_at(screen_pos: Vector2i) -> void:
+	_update_stage_menu_checks()
 	var toggle_idx := _context_menu.get_item_index(MenuId.TOGGLE_ALL_BUTTONS)
 	_context_menu.set_item_checked(toggle_idx, _store.count_all_buttons)
 	_context_menu.reset_size()
@@ -200,8 +225,40 @@ func _open_context_menu_at(screen_pos: Vector2i) -> void:
 	_context_menu.popup()
 
 
+func _update_stage_menu_checks() -> void:
+	for entry in STAGE_MENU_ITEMS:
+		var idx := _context_menu.get_item_index(int(entry["id"]))
+		if idx >= 0:
+			_context_menu.set_item_checked(idx, str(entry["mode"]) == _store.stage_mode)
+
+
+func set_stage_mode(mode: String, persist: bool = true) -> void:
+	var target := mode if ClickStore.VALID_STAGE_MODES.has(mode) else "idle"
+	if persist:
+		_store.set_stage_mode(target)
+	_apply_stage_window_size(target, true)
+	_animator.set_mode(target)
+	if _pet_stage != null:
+		var prop_err := _pet_stage.set_mode(target)
+		if not prop_err.is_empty():
+			_show_toast(prop_err, 3.5)
+	if persist and _store.window_position != Vector2i(-1, -1):
+		_store.set_window_position(get_window().position)
+	_update_stage_menu_checks()
+	_update_mouse_passthrough(true)
+	call_deferred("_update_mouse_passthrough", true)
+
+
 func _on_menu_item_selected(id: int) -> void:
 	match id:
+		MenuId.MODE_IDLE:
+			set_stage_mode("idle")
+		MenuId.MODE_SING:
+			set_stage_mode("sing")
+		MenuId.MODE_KEYBOARD:
+			set_stage_mode("keyboard")
+		MenuId.MODE_DRUMS:
+			set_stage_mode("drums")
 		MenuId.LOAD_VRM:
 			_file_dialog.popup_centered_ratio(0.6)
 		MenuId.TOGGLE_ALL_BUTTONS:
@@ -276,6 +333,12 @@ func _mount_model(model: Node3D) -> void:
 	_current_model = model
 	_model_root.add_child(model)
 	VrmLoader.refresh_skeleton_pose(model)
+	_animator.bind(model, _store.stage_mode)
+	if _pet_stage != null:
+		_pet_stage.rebind_skeleton(VrmLoader.find_skeleton(model))
+		var prop_err := _pet_stage.set_mode(_store.stage_mode)
+		if not prop_err.is_empty():
+			_show_toast(prop_err, 3.5)
 	if model.has_meta(&"local_bounds"):
 		_model_bounds = model.get_meta(&"local_bounds") as AABB
 	else:
@@ -284,7 +347,55 @@ func _mount_model(model: Node3D) -> void:
 
 
 func _apply_model_scale() -> void:
-	_model_root.scale = Vector3.ONE * _store.model_scale
+	var s := Vector3.ONE * _store.model_scale
+	_model_root.scale = s
+	if _pet_stage != null:
+		_pet_stage.scale = s
+
+
+func _apply_stage_window_size(mode: String, preserve_center: bool) -> void:
+	var target := WIDE_WINDOW_SIZE if (mode == "keyboard" or mode == "drums") else COMPACT_WINDOW_SIZE
+	var win := get_window()
+	var old_size := win.size
+	if old_size == target:
+		return
+	var old_pos := win.position
+	var wid := win.get_window_id()
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, false, wid)
+	win.size = target
+	DisplayServer.window_set_size(target, wid)
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_RESIZE_DISABLED, true, wid)
+	if preserve_center:
+		var screen_idx := _find_screen_for_rect(Rect2i(old_pos, old_size))
+		var usable := DisplayServer.screen_get_usable_rect(screen_idx)
+		var centered_x := old_pos.x - roundi(float(target.x - old_size.x) * 0.5)
+		var max_x := maxi(usable.position.x, usable.position.x + usable.size.x - target.x)
+		win.position = Vector2i(clampi(centered_x, usable.position.x, max_x), old_pos.y)
+	_last_passthrough_key = ""
+
+
+func _find_screen_for_rect(rect: Rect2i) -> int:
+	var center := rect.position + rect.size / 2
+	for screen_idx in range(DisplayServer.get_screen_count()):
+		if DisplayServer.screen_get_usable_rect(screen_idx).has_point(center):
+			return screen_idx
+	return DisplayServer.get_primary_screen()
+
+
+func _compute_look_target() -> Vector2:
+	var vp_size := get_viewport().get_visible_rect().size
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		return Vector2.ZERO
+	var head_world := _animator.get_head_world_position()
+	if _camera.is_position_behind(head_world):
+		return Vector2.ZERO
+	var win := get_window()
+	var head_vp := _camera.unproject_position(head_world)
+	var dpi_ratio := Vector2(win.size) / vp_size
+	var head_screen := Vector2(win.position) + head_vp * dpi_ratio
+	var mouse_screen := Vector2(DisplayServer.mouse_get_position())
+	var delta := mouse_screen - head_screen
+	return Vector2(delta.x / LOOK_RANGE_X_PX, delta.y / LOOK_RANGE_Y_PX)
 
 
 func _apply_window_position() -> void:
@@ -312,10 +423,20 @@ func _on_global_click(button_code: String) -> void:
 		return
 	_last_date_key = ClickStore.today_key()
 	_refresh_counter_labels()
-	_bounce = 1.0
 	_counter_pulse = 1.0
+	_animator.trigger_click(button_code)
+	if _pet_stage != null:
+		_pet_stage.trigger_click()
 	if _current_model != null and _current_model.has_method("on_click_tap"):
 		_current_model.call("on_click_tap")
+
+
+func _on_global_key() -> void:
+	if _animator.mode != "keyboard" and _animator.mode != "drums":
+		return
+	_animator.trigger_click("K")
+	if _pet_stage != null:
+		_pet_stage.trigger_click()
 
 
 func _on_hook_status_changed(ready: bool, message: String) -> void:
@@ -363,11 +484,13 @@ func _update_mouse_passthrough(force: bool) -> void:
 		hud_rect = hud_rect.merge(_toast_label.get_global_rect().grow(6.0))
 	hud_rect = _clamp_rect(hud_rect, vp_size)
 
-	var pet_rect := _project_model_rect().grow(PET_PADDING_PX)
+	var extra_margin := _pet_stage.get_hand_prop_margin_px() if _pet_stage != null else 0.0
+	var pet_rect := _project_stage_rect().grow(PET_PADDING_PX + extra_margin)
 	pet_rect = _clamp_rect(pet_rect, vp_size)
 
-	# Keep a single continuous stepped polygon spanning pet and counter pill.
-	var key := "%d,%d,%d,%d|%d,%d,%d,%d" % [
+	# Keep a single continuous stepped polygon spanning pet, active prop, and counter pill.
+	var key := "%d,%d|%d,%d,%d,%d|%d,%d,%d,%d" % [
+		int(vp_size.x), int(vp_size.y),
 		int(pet_rect.position.x / 4.0), int(pet_rect.position.y / 4.0),
 		int(pet_rect.end.x / 4.0), int(pet_rect.end.y / 4.0),
 		int(hud_rect.position.x / 4.0), int(hud_rect.position.y / 4.0),
@@ -391,24 +514,39 @@ func _update_mouse_passthrough(force: bool) -> void:
 	DisplayServer.window_set_mouse_passthrough(polygon, get_window().get_window_id())
 
 
-func _project_model_rect() -> Rect2:
-	var xform := _model_root.global_transform
-	var min_pt := Vector2(INF, INF)
-	var max_pt := Vector2(-INF, -INF)
-	var any_in_front := false
+func _project_stage_rect() -> Rect2:
+	var state := {
+		"min_pt": Vector2(INF, INF),
+		"max_pt": Vector2(-INF, -INF),
+		"any_in_front": false,
+	}
+	_expand_projected_aabb(_model_bounds, _model_root.global_transform, state)
+	if _pet_stage != null:
+		var floor_info := _pet_stage.get_floor_prop_bounds()
+		if bool(floor_info.get("valid", false)):
+			_expand_projected_aabb(floor_info["aabb"] as AABB, _pet_stage.global_transform, state)
+	if not bool(state["any_in_front"]):
+		return Rect2(Vector2(70, 40), Vector2(220, 320))
+	var min_pt := state["min_pt"] as Vector2
+	var max_pt := state["max_pt"] as Vector2
+	return Rect2(min_pt, (max_pt - min_pt).max(Vector2(60, 60)))
+
+
+func _expand_projected_aabb(aabb: AABB, xform: Transform3D, state: Dictionary) -> void:
+	var min_pt := state["min_pt"] as Vector2
+	var max_pt := state["max_pt"] as Vector2
 	for i in range(8):
-		var world_corner := xform * _model_bounds.get_endpoint(i)
+		var world_corner := xform * aabb.get_endpoint(i)
 		if _camera.is_position_behind(world_corner):
 			continue
-		any_in_front = true
+		state["any_in_front"] = true
 		var screen_pt := _camera.unproject_position(world_corner)
 		min_pt.x = minf(min_pt.x, screen_pt.x)
 		min_pt.y = minf(min_pt.y, screen_pt.y)
 		max_pt.x = maxf(max_pt.x, screen_pt.x)
 		max_pt.y = maxf(max_pt.y, screen_pt.y)
-	if not any_in_front:
-		return Rect2(Vector2(70, 40), Vector2(220, 320))
-	return Rect2(min_pt, (max_pt - min_pt).max(Vector2(60, 60)))
+	state["min_pt"] = min_pt
+	state["max_pt"] = max_pt
 
 
 static func _clamp_rect(rect: Rect2, bounds: Vector2) -> Rect2:

@@ -2,6 +2,7 @@ class_name GlobalClickListener
 extends Node
 
 signal click_received(button_code: String)
+signal key_pressed()
 signal status_changed(ready: bool, message: String)
 
 var is_hook_ready: bool = false
@@ -12,6 +13,7 @@ var _stderr: FileAccess = null
 var _thread: Thread = null
 var _mutex := Mutex.new()
 var _pending_buttons: PackedStringArray = PackedStringArray()
+var _pending_keys: int = 0
 var _stopping: bool = false
 var _pending_status_update: bool = false
 var _pending_ready: bool = false
@@ -69,6 +71,7 @@ func stop() -> void:
 
 func _process(_delta: float) -> void:
 	var batch: PackedStringArray
+	var key_count := 0
 	var has_status := false
 	var ready_val := false
 	var msg_val := ""
@@ -77,6 +80,9 @@ func _process(_delta: float) -> void:
 	if not _pending_buttons.is_empty():
 		batch = _pending_buttons.duplicate()
 		_pending_buttons.clear()
+	if _pending_keys > 0:
+		key_count = _pending_keys
+		_pending_keys = 0
 	if _pending_status_update:
 		has_status = true
 		ready_val = _pending_ready
@@ -88,6 +94,8 @@ func _process(_delta: float) -> void:
 		_emit_status(ready_val, msg_val)
 	for button_code in batch:
 		click_received.emit(button_code)
+	for _i in range(mini(key_count, 2)):
+		key_pressed.emit()
 
 
 func _exit_tree() -> void:
@@ -108,6 +116,10 @@ func _reader_loop() -> void:
 		elif token == "L" or token == "R" or token == "M":
 			_mutex.lock()
 			_pending_buttons.append(token)
+			_mutex.unlock()
+		elif token == "K":
+			_mutex.lock()
+			_pending_keys += 1
 			_mutex.unlock()
 
 	if not _stopping:

@@ -8,8 +8,13 @@ namespace VrmDesktopPet
 {
     internal static class GlobalClickHook
     {
+        private const int WH_KEYBOARD_LL = 13;
         private const int WH_MOUSE_LL = 14;
         private const int WM_QUIT = 0x0012;
+        private const int WM_KEYDOWN = 0x0100;
+        private const int WM_KEYUP = 0x0101;
+        private const int WM_SYSKEYDOWN = 0x0104;
+        private const int WM_SYSKEYUP = 0x0105;
         private const int WM_LBUTTONDOWN = 0x0201;
         private const int WM_RBUTTONDOWN = 0x0204;
         private const int WM_MBUTTONDOWN = 0x0207;
@@ -18,14 +23,17 @@ namespace VrmDesktopPet
         private const uint INFINITE = 0xFFFFFFFF;
         private const int ERROR_INVALID_PARAMETER = 87;
 
-        private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+        private delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
 
-        // Keep delegate rooted in a static field for the lifetime of the hook.
-        private static readonly LowLevelMouseProc _hookProc = HookCallback;
+        // Keep delegates rooted in static fields for the lifetime of both hooks.
+        private static readonly LowLevelHookProc _mouseHookProc = MouseHookCallback;
+        private static readonly LowLevelHookProc _keyboardHookProc = KeyboardHookCallback;
+        private static readonly ulong[] _keysDown = new ulong[4];
         private static readonly BlockingCollection<char> _queue =
             new BlockingCollection<char>(new ConcurrentQueue<char>(), 4096);
 
-        private static IntPtr _hookId = IntPtr.Zero;
+        private static IntPtr _mouseHookId = IntPtr.Zero;
+        private static IntPtr _keyboardHookId = IntPtr.Zero;
         private static uint _mainThreadId;
         private static int _quitPosted;
 
@@ -50,7 +58,7 @@ namespace VrmDesktopPet
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr SetWindowsHookExW(
             int idHook,
-            LowLevelMouseProc lpfn,
+            LowLevelHookProc lpfn,
             IntPtr hMod,
             uint dwThreadId);
 
@@ -140,14 +148,22 @@ namespace VrmDesktopPet
             writer.Start();
 
             IntPtr moduleHandle = GetModuleHandleW(null);
-            _hookId = SetWindowsHookExW(WH_MOUSE_LL, _hookProc, moduleHandle, 0);
-            if (_hookId == IntPtr.Zero)
+            _mouseHookId = SetWindowsHookExW(WH_MOUSE_LL, _mouseHookProc, moduleHandle, 0);
+            if (_mouseHookId == IntPtr.Zero)
             {
                 int err = Marshal.GetLastWin32Error();
                 Console.Error.WriteLine("ERR:SetWindowsHookExW:" + err);
                 Console.Error.Flush();
                 _queue.CompleteAdding();
                 return 1;
+            }
+
+            _keyboardHookId = SetWindowsHookExW(WH_KEYBOARD_LL, _keyboardHookProc, moduleHandle, 0);
+            if (_keyboardHookId == IntPtr.Zero)
+            {
+                int kbErr = Marshal.GetLastWin32Error();
+                Console.Error.WriteLine("WARN:WH_KEYBOARD_LL:" + kbErr);
+                Console.Error.Flush();
             }
 
             try
@@ -176,7 +192,7 @@ namespace VrmDesktopPet
             return 0;
         }
 
-        private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        private static IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
         {
             if (nCode >= 0)
             {
@@ -196,7 +212,46 @@ namespace VrmDesktopPet
                 }
             }
 
-            return CallNextHookEx(_hookId, nCode, wParam, lParam);
+            return CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
+        }
+
+        private static IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0)
+            {
+                int message = wParam.ToInt32();
+                // Emit only an anonymous 'K' beat on fresh keydown without forwarding keycodes.
+                if (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
+                {
+                    uint vk = (uint)Marshal.ReadInt32(lParam);
+                    if (vk < 256)
+                    {
+                        int word = (int)(vk >> 6);
+                        ulong bit = 1UL << (int)(vk & 63);
+                        if ((_keysDown[word] & bit) == 0UL)
+                        {
+                            _keysDown[word] |= bit;
+                            _queue.TryAdd('K');
+                        }
+                    }
+                    else
+                    {
+                        _queue.TryAdd('K');
+                    }
+                }
+                else if (message == WM_KEYUP || message == WM_SYSKEYUP)
+                {
+                    uint vk = (uint)Marshal.ReadInt32(lParam);
+                    if (vk < 256)
+                    {
+                        int word = (int)(vk >> 6);
+                        ulong bit = 1UL << (int)(vk & 63);
+                        _keysDown[word] &= ~bit;
+                    }
+                }
+            }
+
+            return CallNextHookEx(_keyboardHookId, nCode, wParam, lParam);
         }
 
         private static void DrainQueueToStdout()
@@ -252,10 +307,16 @@ namespace VrmDesktopPet
 
         private static void Cleanup()
         {
-            IntPtr id = Interlocked.Exchange(ref _hookId, IntPtr.Zero);
-            if (id != IntPtr.Zero)
+            IntPtr mouseId = Interlocked.Exchange(ref _mouseHookId, IntPtr.Zero);
+            if (mouseId != IntPtr.Zero)
             {
-                UnhookWindowsHookEx(id);
+                UnhookWindowsHookEx(mouseId);
+            }
+
+            IntPtr keyboardId = Interlocked.Exchange(ref _keyboardHookId, IntPtr.Zero);
+            if (keyboardId != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(keyboardId);
             }
 
             try
