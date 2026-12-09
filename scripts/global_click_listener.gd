@@ -4,6 +4,8 @@ extends Node
 signal click_received(button_code: String)
 signal key_pressed()
 signal status_changed(ready: bool, message: String)
+signal instance_decided(is_owner: bool)
+signal show_requested()
 
 var is_hook_ready: bool = false
 
@@ -18,18 +20,25 @@ var _stopping: bool = false
 var _pending_status_update: bool = false
 var _pending_ready: bool = false
 var _pending_status_msg: String = ""
+var _pending_instance := ""
+var _pending_show := false
 
 
 func start() -> void:
 	if not OS.has_feature("windows"):
+		instance_decided.emit(true)
 		_emit_status(false, "全局点击统计仅支持 Windows")
 		return
-	var exe_path := _resolve_hook_executable()
+	var exe_path := resolve_hook_executable()
 	if exe_path.is_empty():
 		_emit_status(false, "未找到 native/GlobalClickHook.exe")
 		return
 
-	var args := PackedStringArray([str(OS.get_process_id())])
+	var state_dir := ProjectSettings.globalize_path("user://").simplify_path().to_lower()
+	var hwnd := 0
+	if DisplayServer.has_feature(DisplayServer.FEATURE_STATUS_INDICATOR):
+		hwnd = DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE, get_window().get_window_id())
+	var args := PackedStringArray([str(OS.get_process_id()), state_dir.sha256_text(), str(hwnd)])
 	# Blocking mode is safe here because _stdio is read strictly on the worker thread.
 	var pipe := OS.execute_with_pipe(exe_path, args, true)
 	if pipe.is_empty():
@@ -53,19 +62,22 @@ func start() -> void:
 
 
 func stop() -> void:
+	_mutex.lock()
 	_stopping = true
+	_mutex.unlock()
 	if _pid > 0:
-		OS.kill(_pid)
+		if OS.is_process_running(_pid):
+			OS.kill(_pid)
 		_pid = -1
+	if _thread != null and _thread.is_started():
+		_thread.wait_to_finish()
+	_thread = null
 	if _stdio != null:
 		_stdio.close()
 		_stdio = null
 	if _stderr != null:
 		_stderr.close()
 		_stderr = null
-	if _thread != null and _thread.is_started():
-		_thread.wait_to_finish()
-	_thread = null
 	is_hook_ready = false
 
 
@@ -75,6 +87,8 @@ func _process(_delta: float) -> void:
 	var has_status := false
 	var ready_val := false
 	var msg_val := ""
+	var instance := ""
+	var show := false
 
 	_mutex.lock()
 	if not _pending_buttons.is_empty():
@@ -88,8 +102,18 @@ func _process(_delta: float) -> void:
 		ready_val = _pending_ready
 		msg_val = _pending_status_msg
 		_pending_status_update = false
+	instance = _pending_instance
+	_pending_instance = ""
+	show = _pending_show
+	_pending_show = false
 	_mutex.unlock()
 
+	if not instance.is_empty():
+		instance_decided.emit(instance == "OWNER")
+		if instance == "DUPLICATE":
+			return
+	if show:
+		show_requested.emit()
 	if has_status:
 		_emit_status(ready_val, msg_val)
 	for button_code in batch:
@@ -103,7 +127,7 @@ func _exit_tree() -> void:
 
 
 func _reader_loop() -> void:
-	while not _stopping and _stdio != null:
+	while true:
 		var line := _stdio.get_line()
 		if line.is_empty():
 			var err := _stdio.get_error()
@@ -111,8 +135,20 @@ func _reader_loop() -> void:
 				break
 			continue
 		var token := line.strip_edges()
-		if token == "READY":
+		if token == "OWNER" or token == "DUPLICATE":
+			_mutex.lock()
+			_pending_instance = token
+			_mutex.unlock()
+			if token == "DUPLICATE":
+				return
+		elif token == "SHOW":
+			_mutex.lock()
+			_pending_show = true
+			_mutex.unlock()
+		elif token == "READY":
 			_queue_status(true, "")
+		elif token == "HOOK_FAILED":
+			_queue_status(false, "无法安装全局鼠标监听")
 		elif token == "L" or token == "R" or token == "M":
 			_mutex.lock()
 			_pending_buttons.append(token)
@@ -122,13 +158,11 @@ func _reader_loop() -> void:
 			_pending_keys += 1
 			_mutex.unlock()
 
-	if not _stopping:
-		var err_detail := "全局点击监听已断开"
-		if _stderr != null and _stderr.get_length() > 0:
-			var raw_err := _stderr.get_as_text().strip_edges()
-			if not raw_err.is_empty():
-				err_detail = "点击监听异常: " + raw_err
-		_queue_status(false, err_detail)
+	_mutex.lock()
+	var stopping := _stopping
+	_mutex.unlock()
+	if not stopping:
+		_queue_status(false, "全局点击监听已断开")
 
 
 func _queue_status(ready: bool, message: String) -> void:
@@ -144,7 +178,7 @@ func _emit_status(ready: bool, message: String) -> void:
 	status_changed.emit(ready, message)
 
 
-func _resolve_hook_executable() -> String:
+static func resolve_hook_executable() -> String:
 	var candidates := PackedStringArray([
 		OS.get_executable_path().get_base_dir().path_join("native/GlobalClickHook.exe"),
 		ProjectSettings.globalize_path("res://native/GlobalClickHook.exe"),

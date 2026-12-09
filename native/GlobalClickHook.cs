@@ -20,10 +20,27 @@ namespace VrmDesktopPet
         private const int WM_MBUTTONDOWN = 0x0207;
         private const uint PM_NOREMOVE = 0x0000;
         private const uint SYNCHRONIZE = 0x00100000;
+        private const uint PROCESS_DUP_HANDLE = 0x0040;
+        private const uint DUPLICATE_SAME_ACCESS = 0x00000002;
+        private const uint MOVEFILE_REPLACE_EXISTING = 0x00000001;
+        private const uint MOVEFILE_WRITE_THROUGH = 0x00000008;
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_APPWINDOW = 0x00040000;
+        private const int TrayStyleCheckMsec = 100;
         private const uint INFINITE = 0xFFFFFFFF;
         private const int ERROR_INVALID_PARAMETER = 87;
 
         private delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+        [ComImport, Guid("56FDF342-FD6D-11d0-958A-006097C9A090")]
+        [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface ITaskbarList
+        {
+            void HrInit();
+            void AddTab(IntPtr hwnd);
+            void DeleteTab(IntPtr hwnd);
+        }
 
         // Keep delegates rooted in static fields for the lifetime of both hooks.
         private static readonly LowLevelHookProc _mouseHookProc = MouseHookCallback;
@@ -116,14 +133,133 @@ namespace VrmDesktopPet
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool DuplicateHandle(IntPtr sourceProcess, IntPtr source,
+            IntPtr targetProcess, out IntPtr target, uint access, bool inherit, uint options);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool MoveFileExW(string source, string destination, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        private static extern int GetWindowStyle(IntPtr hwnd, int index);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        private static extern int SetWindowStyle(IntPtr hwnd, int index, int style);
+
         private static int Main(string[] args)
         {
-            int parentPid = 0;
-            if (args.Length >= 1)
+            if (args.Length == 3 && args[0] == "--replace-state")
             {
-                int.TryParse(args[0], out parentPid);
+                return MoveFileExW(args[1], args[2], MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+                    ? 0 : Marshal.GetLastWin32Error();
             }
 
+            int parentPid;
+            long hwnd;
+            if (args.Length != 3 || !int.TryParse(args[0], out parentPid) || parentPid <= 0
+                || !long.TryParse(args[2], out hwnd))
+                return 1;
+
+            bool created;
+            using (var activation = new EventWaitHandle(false, EventResetMode.AutoReset,
+                @"Global\DeskGhost." + args[1], out created))
+            {
+                if (!created)
+                {
+                    activation.Set();
+                    Console.Out.WriteLine("DUPLICATE");
+                    return 0;
+                }
+
+                if (!KeepInstanceEventInParent(activation, parentPid))
+                    return 1;
+
+                UseTrayWindowStyle(new IntPtr(hwnd), parentPid);
+                Console.Out.WriteLine("OWNER");
+                Console.Out.Flush();
+                var registration = ThreadPool.RegisterWaitForSingleObject(activation,
+                    delegate { NotifyShowRequested(); }, null, Timeout.Infinite, false);
+                try
+                {
+                    return RunHooks(parentPid, new IntPtr(hwnd));
+                }
+                finally
+                {
+                    registration.Unregister(null);
+                }
+            }
+        }
+
+        private static void UseTrayWindowStyle(IntPtr hwnd, int parentPid)
+        {
+            uint windowPid;
+            if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out windowPid) == 0
+                || windowPid != (uint)parentPid)
+                return;
+
+            int oldStyle = GetWindowStyle(hwnd, GWL_EXSTYLE);
+            int style = (oldStyle & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+            if (style == oldStyle)
+                return;
+
+            SetWindowStyle(hwnd, GWL_EXSTYLE, style);
+            // Explorer may already have created a taskbar button for the old style.
+            ITaskbarList taskbar = null;
+            try
+            {
+                var shellType = Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090"));
+                taskbar = (ITaskbarList)Activator.CreateInstance(shellType);
+                taskbar.HrInit();
+                taskbar.DeleteTab(hwnd);
+            }
+            catch (COMException)
+            {
+                // The window style also prevents registration when Explorer is restarted.
+            }
+            finally
+            {
+                if (taskbar != null)
+                    Marshal.ReleaseComObject(taskbar);
+            }
+        }
+
+        private static bool KeepInstanceEventInParent(EventWaitHandle activation, int parentPid)
+        {
+            // The Windows object must outlive the helper if it fails before Godot saves and exits.
+            IntPtr parent = OpenProcess(PROCESS_DUP_HANDLE, false, parentPid);
+            if (parent == IntPtr.Zero)
+                return false;
+
+            IntPtr parentEvent;
+            bool copied = DuplicateHandle(GetCurrentProcess(), activation.SafeWaitHandle.DangerousGetHandle(),
+                parent, out parentEvent, 0, false, DUPLICATE_SAME_ACCESS);
+            CloseHandle(parent);
+            return copied;
+        }
+
+        private static void NotifyShowRequested()
+        {
+            try
+            {
+                Console.Out.WriteLine("SHOW");
+                Console.Out.Flush();
+            }
+            catch (IOException)
+            {
+                RequestQuit();
+            }
+        }
+
+        private static int RunHooks(int parentPid, IntPtr trayWindow)
+        {
             _mainThreadId = GetCurrentThreadId();
 
             // Force creation of this thread's message queue before starting watcher threads.
@@ -136,12 +272,9 @@ namespace VrmDesktopPet
                 RequestQuit();
             };
 
-            if (parentPid > 0)
-            {
-                Thread watcher = new Thread(delegate() { WatchParent(parentPid); });
-                watcher.IsBackground = true;
-                watcher.Start();
-            }
+            Thread watcher = new Thread(delegate() { WatchParent(parentPid); });
+            watcher.IsBackground = true;
+            watcher.Start();
 
             Thread writer = new Thread(DrainQueueToStdout);
             writer.IsBackground = true;
@@ -154,8 +287,9 @@ namespace VrmDesktopPet
                 int err = Marshal.GetLastWin32Error();
                 Console.Error.WriteLine("ERR:SetWindowsHookExW:" + err);
                 Console.Error.Flush();
-                _queue.CompleteAdding();
-                return 1;
+                // Keep the activation service alive even if the mouse hook isn't available.
+                Console.Out.WriteLine("HOOK_FAILED");
+                Console.Out.Flush();
             }
 
             _keyboardHookId = SetWindowsHookExW(WH_KEYBOARD_LL, _keyboardHookProc, moduleHandle, 0);
@@ -168,7 +302,8 @@ namespace VrmDesktopPet
 
             try
             {
-                Console.Out.WriteLine("READY");
+                if (_mouseHookId != IntPtr.Zero)
+                    Console.Out.WriteLine("READY");
                 Console.Out.Flush();
             }
             catch (IOException)
@@ -177,6 +312,9 @@ namespace VrmDesktopPet
                 return 0;
             }
 
+            // Minimize/restore can rewrite the styles. The check does no shell work unless that happens.
+            Timer trayStyle = trayWindow == IntPtr.Zero ? null : new Timer(
+                delegate { UseTrayWindowStyle(trayWindow, parentPid); }, null, TrayStyleCheckMsec, TrayStyleCheckMsec);
             try
             {
                 MSG msg;
@@ -186,6 +324,8 @@ namespace VrmDesktopPet
             }
             finally
             {
+                if (trayStyle != null)
+                    trayStyle.Dispose();
                 Cleanup();
             }
 

@@ -127,6 +127,7 @@ func tick_autosave(now_msec: int) -> void:
 func flush() -> void:
 	if not _dirty:
 		return
+	_dirty_since_msec = Time.get_ticks_msec()
 	var payload := {
 		"total": total,
 		"daily": daily,
@@ -141,16 +142,22 @@ func flush() -> void:
 	if file == null:
 		push_warning("ClickStore: failed to write temp state: %s" % FileAccess.get_open_error())
 		return
-	file.store_string(JSON.stringify(payload, "\t"))
+	var written := file.store_string(JSON.stringify(payload, "\t"))
 	file.flush()
+	var write_error := file.get_error()
 	file.close()
+	if not written or write_error != OK:
+		push_warning("ClickStore: failed to write temp state: %s" % write_error)
+		return
 
 	var tmp_abs := ProjectSettings.globalize_path(tmp_path)
 	var dst_abs := ProjectSettings.globalize_path(STATE_PATH)
-	var err := DirAccess.rename_absolute(tmp_abs, dst_abs)
-	if err != OK:
-		# Fallback if destination overwrite fails on locked filesystem.
-		DirAccess.remove_absolute(dst_abs)
+	var err: int
+	if OS.has_feature("windows"):
+		# Windows DirAccess unlinks the old file before renaming onto it.
+		var hook := GlobalClickListener.resolve_hook_executable()
+		err = OS.execute(hook, PackedStringArray(["--replace-state", tmp_abs, dst_abs]))
+	else:
 		err = DirAccess.rename_absolute(tmp_abs, dst_abs)
 	if err == OK:
 		_dirty = false

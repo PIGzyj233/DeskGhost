@@ -1,6 +1,8 @@
 class_name PetStage
 extends Node3D
 
+const InstrumentPerformance := preload("res://scripts/instrument_performance.gd")
+
 const PROP_FILES := {
 	"sing": "microphone.glb",
 	"keyboard": "keyboard.glb",
@@ -8,8 +10,9 @@ const PROP_FILES := {
 }
 
 const KEYBOARD_SCALE := 0.86
-const KEYBOARD_OFFSET := Vector3(0.0, 0.015, 0.37)
-const KEYBOARD_YAW_DEG := 180.0
+const KEYBOARD_OFFSET := Vector3(0.0, 0.055, 0.325)
+const KEYBOARD_YAW_DEG := 145.0
+const KEYBOARD_PLAYER_OFFSET := Vector3(0.035, 0.0, 0.440)
 
 const DRUMS_SCALE := 1.16
 const DRUMS_OFFSET := Vector3(0.0, 0.075, 0.36)
@@ -23,7 +26,8 @@ const MIC_HAND_POS := Vector3(-0.032, -0.01, 0.028)
 const MIC_HAND_EULER_DEG := Vector3(12.0, 12.0, 62.0)
 
 const STICK_LENGTH := 0.25
-const STICK_HAND_OFFSET_X := 0.036
+const STICK_HAND_OFFSET := Vector3(0.052, -0.004, -0.003)
+const STICK_GRIP_ANGLE := deg_to_rad(37.0)
 
 var current_mode: String = "idle"
 
@@ -38,7 +42,7 @@ var _mic_mount: Node3D = null
 var _right_stick: Node3D = null
 var _left_stick: Node3D = null
 var _stick_material: StandardMaterial3D = null
-var _prop_pulse: float = 0.0
+var _performance := InstrumentPerformance.new()
 
 
 func _ready() -> void:
@@ -72,25 +76,32 @@ func set_mode(mode: String) -> String:
 		error_msg = _ensure_microphone()
 	if target == "drums":
 		_ensure_drumsticks()
-	_prop_pulse = 0.0
+	var sticks: Array[Transform3D] = []
+	if _right_stick != null and _left_stick != null:
+		var tip := Vector3.UP * (STICK_LENGTH * 0.86 + 0.010)
+		sticks.assign([_right_stick.transform.translated_local(tip), _left_stick.transform.translated_local(tip)])
+	var performer := _skeleton if target != "drums" or sticks.size() == 2 else null
+	_performance.configure(performer, _floor_props.get(target) as Node3D, target, sticks)
 	_sync_visibility()
 	return error_msg
 
 
 func trigger_click() -> void:
-	if current_mode == "keyboard" or current_mode == "drums":
-		_prop_pulse = 1.0
+	_performance.play()
 
 
 func update(delta: float) -> void:
-	if _prop_pulse <= 0.0:
-		return
-	_prop_pulse = maxf(0.0, _prop_pulse - delta * 11.0)
-	var active: Node3D = _floor_props.get(current_mode, null)
-	if active == null:
-		return
-	var wave := sin(_prop_pulse * PI) * 0.024
-	active.scale = Vector3(1.0 + wave * 0.55, 1.0 - wave, 1.0 + wave * 0.55)
+	_performance.update(delta)
+
+
+func get_performer_transform() -> Transform3D:
+	var keyboard := _floor_props.get("keyboard") as Node3D
+	if current_mode != "keyboard" or keyboard == null:
+		return Transform3D.IDENTITY
+	var position := keyboard.transform * KEYBOARD_PLAYER_OFFSET
+	position.y = 0.0
+	# The player stands on the key side and faces across the keybed.
+	return Transform3D(keyboard.basis.rotated(Vector3.UP, PI), position)
 
 
 func get_floor_prop_bounds() -> Dictionary:
@@ -185,9 +196,9 @@ func _build_drumstick(side_sign: float) -> Node3D:
 	# side_sign: +1 for LeftHand (+X), -1 for RightHand (-X).
 	var root := Node3D.new()
 	root.name = "DrumstickLeft" if side_sign > 0.0 else "DrumstickRight"
-	root.position = Vector3(side_sign * STICK_HAND_OFFSET_X, -0.008, 0.018)
-	# Orient cylinder (+Y) slightly raised & outward above the tom rims without crossing the smile.
-	root.rotation = Vector3(deg_to_rad(72.0), deg_to_rad(side_sign * 14.0), deg_to_rad(-side_sign * 46.0))
+	root.position = Vector3(side_sign * STICK_HAND_OFFSET.x, STICK_HAND_OFFSET.y, STICK_HAND_OFFSET.z)
+	# Lay the handle diagonally across the palm, from the little finger to the index finger.
+	root.basis = Basis(Vector3.UP, -side_sign * STICK_GRIP_ANGLE) * Basis(Vector3.BACK, -side_sign * PI * 0.5)
 
 	var shaft_mesh := CylinderMesh.new()
 	shaft_mesh.top_radius = 0.0065
@@ -250,8 +261,6 @@ func _sync_visibility() -> void:
 		var prop := _floor_props[mode_key] as Node3D
 		if prop != null and is_instance_valid(prop):
 			prop.visible = (mode_key == current_mode)
-			if not prop.visible:
-				prop.scale = Vector3.ONE
 	if _mic_mount != null and is_instance_valid(_mic_mount):
 		_mic_mount.visible = (current_mode == "sing")
 	if _right_stick != null and is_instance_valid(_right_stick):

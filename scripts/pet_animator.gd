@@ -73,13 +73,10 @@ var _current_deg: Dictionary = {} # bone_name -> Vector3
 
 var _time: float = 0.0
 var _smooth_look := Vector2.ZERO
-var _click_index: int = 0
 var _active_side: float = -1.0 # -1 right hand, +1 left hand
 var _left_tap: float = 0.0
 var _right_tap: float = 0.0
 var _sing_pulse: float = 0.0
-var _drum_cymbal_left: float = 0.0
-var _drum_cymbal_right: float = 0.0
 var _activity: float = 0.0
 var _mouth_burst: float = 0.0
 var _mouth_hold_left: float = 0.0
@@ -126,8 +123,6 @@ func bind(wrapper: Node3D, initial_mode: String) -> void:
 	_left_tap = 0.0
 	_right_tap = 0.0
 	_sing_pulse = 0.0
-	_drum_cymbal_left = 0.0
-	_drum_cymbal_right = 0.0
 	_activity = 0.0
 	_mouth_burst = 0.0
 	_mouth_hold_left = 0.0
@@ -189,8 +184,7 @@ func set_mode(new_mode: String) -> void:
 		_mouth_hold_left = 0.4
 
 
-func trigger_click(button_code: String) -> void:
-	_click_index += 1
+func trigger_click(_button_code: String) -> void:
 	_active_side = -_active_side
 	_activity = minf(1.8, _activity + 0.22)
 	_mouth_burst = 0.78
@@ -201,13 +195,10 @@ func trigger_click(button_code: String) -> void:
 			_happy_cooldown_left = 6.5
 		return
 
-	var is_cymbal := (mode == "drums") and (button_code == "R" or _click_index % 4 == 0)
 	if _active_side < 0.0:
 		_right_tap = 1.0
-		_drum_cymbal_right = 1.0 if is_cymbal else 0.0
 	else:
 		_left_tap = 1.0
-		_drum_cymbal_left = 1.0 if is_cymbal else 0.0
 
 	if not has_eye_overlay:
 		return
@@ -299,7 +290,11 @@ func _compute_target_pose(look: Vector2) -> Dictionary:
 	var targets := {}
 	var r_wave := _tap_curve(_right_tap)
 	var l_wave := _tap_curve(_left_tap)
-	var look_weight := 0.35 if mode == "sing" else 1.0
+	var look_weight := 1.0
+	if mode == "sing":
+		look_weight = 0.35
+	elif mode == "drums":
+		look_weight = 0.55
 	var yaw := look.x * MAX_YAW_DEG * look_weight
 	var pitch := look.y * MAX_PITCH_DEG * look_weight
 	var head_roll_follow := -yaw * 0.14
@@ -333,48 +328,31 @@ func _compute_target_pose(look: Vector2) -> Dictionary:
 			var tap_sum := maxf(r_wave, l_wave)
 			targets["Spine"] = Vector3(2.5, 0.0, groove * 1.4)
 			targets["UpperChest"] = Vector3(
-				4.0 + tap_sum * 2.0 + pitch * (2.0 / MAX_PITCH_DEG),
+				4.0 + tap_sum * 0.85 + pitch * (2.0 / MAX_PITCH_DEG),
 				(r_wave - l_wave) * 2.5 + yaw * (4.0 / MAX_YAW_DEG),
 				groove * 2.2
 			)
 			targets["Neck"] = Vector3(2.0 + pitch * (4.0 / MAX_PITCH_DEG), yaw * (6.0 / MAX_YAW_DEG), 0.0)
 			targets["Head"] = Vector3(
-				3.5 + tap_sum * 4.0 + pitch * (9.0 / MAX_PITCH_DEG),
+				3.5 + tap_sum * 1.2 + pitch * (9.0 / MAX_PITCH_DEG),
 				yaw * (14.0 / MAX_YAW_DEG),
 				groove * 2.6 + head_roll_follow
 			)
-			# Keep hands flanking the narrow center cat-ear music stand so key taps remain readable.
-			var r_lift := sin(_time * 5.2) * 2.0 - l_wave * 5.0
-			var l_lift := -sin(_time * 5.2) * 2.0 - r_wave * 5.0
-			targets["RightUpperArm"] = Vector3(-12.0 + r_lift + r_wave * 24.0, 40.0 - r_wave * 4.0, 26.0 + r_wave * 10.0)
-			targets["RightLowerArm"] = Vector3(0.0, 44.0, -6.0 + r_wave * 14.0)
-			targets["RightHand"] = Vector3(r_wave * 16.0, 0.0, 0.0)
-			targets["LeftUpperArm"] = Vector3(-12.0 + l_lift + l_wave * 24.0, -40.0 + l_wave * 4.0, -26.0 - l_wave * 10.0)
-			targets["LeftLowerArm"] = Vector3(0.0, -44.0, 6.0 - l_wave * 14.0)
-			targets["LeftHand"] = Vector3(l_wave * 16.0, 0.0, 0.0)
 		"drums":
 			var bounce := sin(_time * 3.1)
 			var hit_sum := maxf(r_wave, l_wave)
-			var r_cym := _drum_cymbal_right * _right_tap
-			var l_cym := _drum_cymbal_left * _left_tap
-			targets["Spine"] = Vector3(2.5, (l_wave - r_wave) * 2.2, bounce * 1.8)
+			targets["Spine"] = Vector3(3.5, (l_wave - r_wave) * 1.4, bounce * 1.25)
 			targets["UpperChest"] = Vector3(
-				4.0 + hit_sum * 3.0 + pitch * (2.0 / MAX_PITCH_DEG),
-				(l_wave - r_wave) * 4.2 + yaw * (4.0 / MAX_YAW_DEG),
-				bounce * 2.8
+				4.5 + hit_sum * 1.6 + pitch * (2.0 / MAX_PITCH_DEG),
+				(l_wave - r_wave) * 2.0 + yaw * (4.0 / MAX_YAW_DEG),
+				bounce * 1.6
 			)
-			targets["Neck"] = Vector3(1.5 + pitch * (4.0 / MAX_PITCH_DEG), yaw * (6.0 / MAX_YAW_DEG), 0.0)
+			targets["Neck"] = Vector3(2.4 + pitch * (4.0 / MAX_PITCH_DEG), yaw * (6.0 / MAX_YAW_DEG), 0.0)
 			targets["Head"] = Vector3(
-				2.5 + hit_sum * 5.0 + pitch * (9.0 / MAX_PITCH_DEG),
+				6.0 + hit_sum * 2.0 + pitch * (9.0 / MAX_PITCH_DEG),
 				yaw * (14.0 / MAX_YAW_DEG),
-				bounce * 3.2 + (r_wave - l_wave) * 2.8 + head_roll_follow
+				bounce * 1.7 + (r_wave - l_wave) * 1.8 + head_roll_follow
 			)
-			targets["RightUpperArm"] = Vector3(-16.0 - r_cym * 14.0 + r_wave * 32.0, 38.0 - r_cym * 20.0, 26.0 - r_cym * 10.0)
-			targets["RightLowerArm"] = Vector3(0.0, 38.0 - r_cym * 16.0, -10.0 + r_wave * 22.0)
-			targets["RightHand"] = Vector3(r_wave * 26.0, 0.0, 0.0)
-			targets["LeftUpperArm"] = Vector3(-16.0 - l_cym * 14.0 + l_wave * 32.0, -38.0 + l_cym * 20.0, -26.0 + l_cym * 10.0)
-			targets["LeftLowerArm"] = Vector3(0.0, -38.0 + l_cym * 16.0, 10.0 - l_wave * 22.0)
-			targets["LeftHand"] = Vector3(l_wave * 26.0, 0.0, 0.0)
 		_:
 			var breath := sin(_time * 2.1)
 			var sway_idle := sin(_time * 1.15)
