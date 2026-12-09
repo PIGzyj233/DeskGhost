@@ -6,6 +6,9 @@ const SAVE_DEBOUNCE_MSEC := 2000
 const MIN_SCALE := 0.5
 const MAX_SCALE := 2.0
 const VALID_STAGE_MODES := ["idle", "sing", "keyboard", "drums"]
+const DEFAULT_MODEL_KEY := "placeholder"
+const MAX_STORED_PITCH_OFFSET_DEG := 120.0
+const ANGLE_EPSILON_DEG := 0.05
 
 var total: int = 0
 var daily: Dictionary = {}
@@ -14,6 +17,7 @@ var count_all_buttons: bool = true
 var window_position: Vector2i = Vector2i(-1, -1)
 var model_scale: float = 1.0
 var stage_mode: String = "idle"
+var view_angles: Dictionary = {}
 
 var _dirty: bool = false
 var _dirty_since_msec: int = 0
@@ -54,6 +58,61 @@ func load_state() -> void:
 	var raw_pos: Variant = data.get("window_position", null)
 	if typeof(raw_pos) == TYPE_ARRAY and (raw_pos as Array).size() == 2:
 		window_position = Vector2i(int(raw_pos[0]), int(raw_pos[1]))
+
+	view_angles.clear()
+	var raw_angles: Variant = data.get("view_angles", {})
+	if typeof(raw_angles) == TYPE_DICTIONARY:
+		var angles_dict := raw_angles as Dictionary
+		for raw_model_key in angles_dict.keys():
+			var trimmed_key := str(raw_model_key).strip_edges()
+			if trimmed_key.is_empty():
+				continue
+			var raw_per_model: Variant = angles_dict[raw_model_key]
+			if typeof(raw_per_model) != TYPE_DICTIONARY:
+				continue
+			var model_key := normalize_model_key(trimmed_key)
+			var per_model_dict := raw_per_model as Dictionary
+			for raw_stage_key in per_model_dict.keys():
+				var mode_key := str(raw_stage_key)
+				if not VALID_STAGE_MODES.has(mode_key):
+					continue
+				var pair: Variant = per_model_dict[raw_stage_key]
+				if typeof(pair) != TYPE_ARRAY or (pair as Array).size() != 2:
+					continue
+				var pair_arr := pair as Array
+				var tx := typeof(pair_arr[0])
+				var ty := typeof(pair_arr[1])
+				if (tx != TYPE_INT and tx != TYPE_FLOAT) or (ty != TYPE_INT and ty != TYPE_FLOAT):
+					continue
+				var sanitized := _sanitize_view_angle(Vector2(float(pair_arr[0]), float(pair_arr[1])))
+				if sanitized == Vector2.ZERO:
+					continue
+				if not view_angles.has(model_key):
+					view_angles[model_key] = {}
+				(view_angles[model_key] as Dictionary)[mode_key] = sanitized
+
+
+static func normalize_model_key(raw_path: String) -> String:
+	var trimmed := raw_path.strip_edges()
+	if trimmed.is_empty() or trimmed.to_lower() == DEFAULT_MODEL_KEY:
+		return DEFAULT_MODEL_KEY
+	var resolved := ProjectSettings.globalize_path(trimmed) if (trimmed.begins_with("res://") or trimmed.begins_with("user://")) else trimmed
+	var normalized := resolved.replace("\\", "/").simplify_path()
+	if OS.has_feature("windows"):
+		normalized = normalized.to_lower()
+	return normalized
+
+
+static func _sanitize_view_angle(raw_angle: Vector2) -> Vector2:
+	if not is_finite(raw_angle.x) or not is_finite(raw_angle.y):
+		return Vector2.ZERO
+	var yaw := wrapf(snappedf(raw_angle.x, 0.1), -180.0, 180.0)
+	var pitch := clampf(snappedf(raw_angle.y, 0.1), -MAX_STORED_PITCH_OFFSET_DEG, MAX_STORED_PITCH_OFFSET_DEG)
+	if absf(yaw) < ANGLE_EPSILON_DEG:
+		yaw = 0.0
+	if absf(pitch) < ANGLE_EPSILON_DEG:
+		pitch = 0.0
+	return Vector2(yaw, pitch)
 
 
 func record_click(button_code: String) -> bool:
@@ -113,6 +172,51 @@ func set_stage_mode(mode: String) -> void:
 		flush()
 
 
+func get_view_angle(model_key: String, mode: String) -> Vector2:
+	if not VALID_STAGE_MODES.has(mode):
+		return Vector2.ZERO
+	var key := normalize_model_key(model_key)
+	var per_model: Variant = view_angles.get(key, null)
+	if typeof(per_model) != TYPE_DICTIONARY:
+		return Vector2.ZERO
+	return (per_model as Dictionary).get(mode, Vector2.ZERO) as Vector2
+
+
+func has_view_angle(model_key: String, mode: String) -> bool:
+	return get_view_angle(model_key, mode) != Vector2.ZERO
+
+
+func set_view_angle(model_key: String, mode: String, angle_deg: Vector2, immediate: bool = false) -> void:
+	if not VALID_STAGE_MODES.has(mode):
+		return
+	var key := normalize_model_key(model_key)
+	var sanitized := _sanitize_view_angle(angle_deg)
+	var current := get_view_angle(key, mode)
+	if current.is_equal_approx(sanitized):
+		if immediate:
+			flush()
+		return
+	if sanitized == Vector2.ZERO:
+		var per_model := view_angles[key] as Dictionary
+		per_model.erase(mode)
+		if per_model.is_empty():
+			view_angles.erase(key)
+	else:
+		if not view_angles.has(key):
+			view_angles[key] = {}
+		(view_angles[key] as Dictionary)[mode] = sanitized
+	mark_dirty()
+	if immediate:
+		flush()
+
+
+func reset_view_angle(model_key: String, mode: String) -> bool:
+	if not has_view_angle(model_key, mode):
+		return false
+	set_view_angle(model_key, mode, Vector2.ZERO, true)
+	return true
+
+
 func mark_dirty() -> void:
 	if not _dirty:
 		_dirty = true
@@ -128,6 +232,17 @@ func flush() -> void:
 	if not _dirty:
 		return
 	_dirty_since_msec = Time.get_ticks_msec()
+	var serialized_angles := {}
+	for model_key in view_angles.keys():
+		var per_model := view_angles[model_key] as Dictionary
+		if per_model.is_empty():
+			continue
+		var out_modes := {}
+		for mode_key in per_model.keys():
+			var angle := per_model[mode_key] as Vector2
+			out_modes[mode_key] = [snappedf(angle.x, 0.1), snappedf(angle.y, 0.1)]
+		if not out_modes.is_empty():
+			serialized_angles[model_key] = out_modes
 	var payload := {
 		"total": total,
 		"daily": daily,
@@ -136,6 +251,7 @@ func flush() -> void:
 		"window_position": [window_position.x, window_position.y],
 		"model_scale": snappedf(model_scale, 0.01),
 		"stage_mode": stage_mode,
+		"view_angles": serialized_angles,
 	}
 	var tmp_path := STATE_PATH + ".tmp"
 	var file := FileAccess.open(tmp_path, FileAccess.WRITE)

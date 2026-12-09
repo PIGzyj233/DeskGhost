@@ -10,6 +10,7 @@ enum MenuId {
 	OPEN_DATA_DIR = 5,
 	QUIT = 6,
 	TOGGLE_QUIET = 7,
+	RESET_VIEW_ANGLE = 8,
 	MODE_IDLE = 10,
 	MODE_SING = 11,
 	MODE_KEYBOARD = 12,
@@ -33,9 +34,17 @@ const STAGE_BOTTOM_PX := 360.0
 const HIT_REGION_INTERVAL := 1.0 / 20.0
 const IDLE_BOB_AMPLITUDE := 0.018
 const IDLE_BOB_SPEED := 2.1
+const ORBIT_DRAG_THRESHOLD_PX := 6.0
+const ORBIT_SENSITIVITY_DEG_PER_PX := 0.55
+const MIN_ELEVATION_DEG := -45.0
+const MAX_ELEVATION_DEG := 75.0
 
 @onready var _camera: Camera3D = $Camera3D
 @onready var _camera_home: Transform3D = _camera.transform
+@onready var _key_light: DirectionalLight3D = $KeyLight
+@onready var _key_light_home_basis: Basis = _key_light.basis
+@onready var _fill_light: DirectionalLight3D = $FillLight
+@onready var _fill_light_home_basis: Basis = _fill_light.basis
 @onready var _pet_pivot: Node3D = $PetPivot
 @onready var _model_root: Node3D = $PetPivot/ModelRoot
 @onready var _click_listener: GlobalClickListener = $ClickListener
@@ -63,6 +72,12 @@ var _quiet := false
 
 var _dragging: bool = false
 var _drag_offset := Vector2i.ZERO
+var _right_pressed: bool = false
+var _orbiting: bool = false
+var _right_press_mouse := Vector2i.ZERO
+var _orbit_last_mouse := Vector2i.ZERO
+var _current_model_key: String = ClickStore.DEFAULT_MODEL_KEY
+var _current_view_angle := Vector2.ZERO
 var _idle_time: float = 0.0
 var _counter_pulse: float = 0.0
 var _toast_remaining: float = 0.0
@@ -103,7 +118,7 @@ func _on_instance_decided(is_owner: bool) -> void:
 	_setup_tray_icon()
 	_file_dialog.file_selected.connect(_on_vrm_file_selected)
 	get_window().files_dropped.connect(_on_files_dropped)
-	get_window().focus_exited.connect(_finish_drag)
+	get_window().focus_exited.connect(_finish_pointer_actions)
 
 	_load_initial_model()
 	_queue_hit_region()
@@ -136,6 +151,19 @@ func _process(delta: float) -> void:
 
 	if _dragging:
 		get_window().position = DisplayServer.mouse_get_position() - _drag_offset
+	if _right_pressed:
+		var mouse_now := DisplayServer.mouse_get_position()
+		if not _orbiting and Vector2(mouse_now - _right_press_mouse).length() >= ORBIT_DRAG_THRESHOLD_PX:
+			_orbiting = true
+			_orbit_last_mouse = mouse_now
+		elif _orbiting and mouse_now != _orbit_last_mouse:
+			var delta_px := Vector2(mouse_now - _orbit_last_mouse)
+			_orbit_last_mouse = mouse_now
+			var next_angle := _current_view_angle + Vector2(
+				-delta_px.x * ORBIT_SENSITIVITY_DEG_PER_PX,
+				delta_px.y * ORBIT_SENSITIVITY_DEG_PER_PX
+			)
+			set_view_angle(next_angle, false)
 
 	if _toast_remaining > 0.0:
 		_toast_remaining -= delta
@@ -163,16 +191,40 @@ func _input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
-				_dragging = true
-				_drag_offset = DisplayServer.mouse_get_position() - get_window().position
+				if not _right_pressed:
+					_dragging = true
+					_drag_offset = DisplayServer.mouse_get_position() - get_window().position
 			else:
 				_finish_drag()
-		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
-			_open_context_menu_at(DisplayServer.mouse_get_position())
+		elif mb.button_index == MOUSE_BUTTON_RIGHT:
+			if mb.pressed:
+				if _dragging:
+					return
+				if _is_point_on_hud(mb.position):
+					_open_context_menu_at(DisplayServer.mouse_get_position())
+				else:
+					_right_pressed = true
+					_orbiting = false
+					_right_press_mouse = DisplayServer.mouse_get_position()
+					_orbit_last_mouse = _right_press_mouse
+			elif _right_pressed:
+				var was_orbiting := _orbiting
+				_finish_orbit()
+				if not was_orbiting:
+					_open_context_menu_at(DisplayServer.mouse_get_position())
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
 			_set_zoom(_store.model_scale + 0.08)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
 			_set_zoom(_store.model_scale - 0.08)
+
+
+func _is_point_on_hud(viewport_pos: Vector2) -> bool:
+	return _counter_panel.visible and _counter_panel.get_global_rect().has_point(viewport_pos)
+
+
+func _finish_pointer_actions() -> void:
+	_finish_drag()
+	_finish_orbit()
 
 
 func _finish_drag() -> void:
@@ -182,6 +234,20 @@ func _finish_drag() -> void:
 	_layout_window(_animator.mode, true)
 	_store.set_window_position(get_window().position)
 	_queue_hit_region()
+
+
+func _finish_orbit() -> void:
+	if not _right_pressed:
+		return
+	var was_orbiting := _orbiting
+	_right_pressed = false
+	_orbiting = false
+	if was_orbiting:
+		_store.set_view_angle(_current_model_key, _animator.mode, _current_view_angle, true)
+		if not _store.has_view_angle(_current_model_key, _animator.mode):
+			_current_view_angle = Vector2.ZERO
+			_fit_camera()
+		_queue_hit_region()
 
 
 func _notification(what: int) -> void:
@@ -196,6 +262,7 @@ func _exit_tree() -> void:
 
 func _shutdown() -> void:
 	if _owns_state:
+		_finish_orbit()
 		_store.flush()
 		_owns_state = false
 	if _click_listener != null:
@@ -220,7 +287,7 @@ func _setup_status_dot() -> void:
 	_dot_style.bg_color = Color(0.95, 0.72, 0.25, 1.0)
 	_dot_style.set_corner_radius_all(4)
 	_status_dot.add_theme_stylebox_override("panel", _dot_style)
-	_counter_panel.tooltip_text = "正在启动全局点击监听… | 左键拖动 · 滚轮缩放 · 右键菜单"
+	_counter_panel.tooltip_text = "正在启动全局点击监听… | 左键拖动 · 右键拖动旋转 · 滚轮缩放 · 右键轻点菜单"
 
 
 func _setup_context_menu() -> void:
@@ -235,6 +302,7 @@ func _setup_context_menu() -> void:
 	var toggle_idx := _context_menu.get_item_index(MenuId.TOGGLE_ALL_BUTTONS)
 	_context_menu.set_item_checked(toggle_idx, _store.count_all_buttons)
 	_context_menu.add_item("重置缩放 (100%)", MenuId.RESET_SCALE)
+	_context_menu.add_item("重置当前角度", MenuId.RESET_VIEW_ANGLE)
 	_context_menu.add_item("归零今日计数", MenuId.RESET_TODAY)
 	_context_menu.add_separator()
 	if DisplayServer.has_feature(DisplayServer.FEATURE_STATUS_INDICATOR):
@@ -268,6 +336,7 @@ func _set_quiet(enabled: bool) -> void:
 		return
 	_quiet = enabled
 	_dragging = false
+	_finish_orbit()
 	_counter_pulse = 0.0
 	_toast_remaining = 0.0
 	_toast_label.hide()
@@ -300,6 +369,9 @@ func _open_context_menu_at(screen_pos: Vector2i) -> void:
 	_update_stage_menu_checks()
 	var toggle_idx := _context_menu.get_item_index(MenuId.TOGGLE_ALL_BUTTONS)
 	_context_menu.set_item_checked(toggle_idx, _store.count_all_buttons)
+	var reset_angle_idx := _context_menu.get_item_index(MenuId.RESET_VIEW_ANGLE)
+	if reset_angle_idx >= 0:
+		_context_menu.set_item_disabled(reset_angle_idx, not _store.has_view_angle(_current_model_key, _animator.mode))
 	_context_menu.reset_size()
 	_context_menu.position = screen_pos
 	_context_menu.popup()
@@ -313,6 +385,7 @@ func _update_stage_menu_checks() -> void:
 
 
 func set_stage_mode(mode: String, persist: bool = true) -> void:
+	_finish_orbit()
 	var target := mode if ClickStore.VALID_STAGE_MODES.has(mode) else "idle"
 	_layout_window(target, true)
 	_animator.set_mode(target)
@@ -321,12 +394,33 @@ func set_stage_mode(mode: String, persist: bool = true) -> void:
 		_model_root.transform = _pet_stage.get_performer_transform()
 		if not prop_err.is_empty():
 			_show_toast(prop_err, 3.5)
+	_current_view_angle = _clamp_view_angle(target, _store.get_view_angle(_current_model_key, target))
 	_fit_camera()
 	if persist:
 		_store.set_window_position(get_window().position)
 		_store.set_stage_mode(target)
 	_update_stage_menu_checks()
 	_queue_hit_region()
+
+
+func set_view_angle(angle_deg: Vector2, persist: bool = false) -> void:
+	_current_view_angle = _clamp_view_angle(_animator.mode, angle_deg)
+	_fit_camera()
+	if persist:
+		_store.set_view_angle(_current_model_key, _animator.mode, _current_view_angle, true)
+		if not _store.has_view_angle(_current_model_key, _animator.mode):
+			_current_view_angle = Vector2.ZERO
+			_fit_camera()
+		_queue_hit_region()
+
+
+func _reset_current_view_angle() -> void:
+	_finish_orbit()
+	_current_view_angle = Vector2.ZERO
+	_store.reset_view_angle(_current_model_key, _animator.mode)
+	_fit_camera()
+	_queue_hit_region()
+	_show_toast("已重置当前场景角度")
 
 
 func _on_menu_item_selected(id: int) -> void:
@@ -346,6 +440,8 @@ func _on_menu_item_selected(id: int) -> void:
 			_show_toast("已切换为：统计左/右/中键" if _store.count_all_buttons else "已切换为：仅统计左键")
 		MenuId.RESET_SCALE:
 			_set_zoom(1.0)
+		MenuId.RESET_VIEW_ANGLE:
+			_reset_current_view_angle()
 		MenuId.RESET_TODAY:
 			_store.reset_today()
 			_refresh_counter_labels()
@@ -363,7 +459,7 @@ func _load_initial_model() -> void:
 	if not _store.last_vrm_path.is_empty():
 		var saved_res := VrmLoader.load_vrm(_store.last_vrm_path)
 		if saved_res["node"] != null:
-			_mount_model(saved_res["node"] as Node3D)
+			_mount_model(saved_res["node"] as Node3D, _store.last_vrm_path)
 			return
 		_show_toast("上次模型加载失败，尝试默认模型", 3.5)
 
@@ -371,7 +467,7 @@ func _load_initial_model() -> void:
 	if not bundled.is_empty():
 		var bundled_res := VrmLoader.load_vrm(bundled)
 		if bundled_res["node"] != null:
-			_mount_model(bundled_res["node"] as Node3D)
+			_mount_model(bundled_res["node"] as Node3D, bundled)
 			return
 		_show_toast(str(bundled_res["error"]) + "，已切换占位模型", 4.0)
 
@@ -393,7 +489,7 @@ func _try_switch_vrm(path: String) -> void:
 	if result["node"] == null:
 		_show_toast(str(result["error"]), 3.5)
 		return
-	_mount_model(result["node"] as Node3D)
+	_mount_model(result["node"] as Node3D, path)
 	_store.set_last_vrm_path(path)
 	_show_toast("已加载: " + path.get_file(), 2.5)
 
@@ -401,14 +497,16 @@ func _try_switch_vrm(path: String) -> void:
 func _mount_placeholder() -> void:
 	var pet := PlaceholderPet.new()
 	pet.position.y = VrmLoader.STAGE_FLOOR_Y
-	_mount_model(pet)
+	_mount_model(pet, "")
 
 
-func _mount_model(model: Node3D) -> void:
+func _mount_model(model: Node3D, model_path: String = "") -> void:
+	_finish_orbit()
 	if _current_model != null:
 		_model_root.remove_child(_current_model)
 		_current_model.queue_free()
 	_current_model = model
+	_current_model_key = ClickStore.normalize_model_key(model_path)
 	_model_root.add_child(model)
 	VrmLoader.refresh_skeleton_pose(model)
 	_animator.bind(model, _store.stage_mode)
@@ -422,6 +520,7 @@ func _mount_model(model: Node3D) -> void:
 		_model_bounds = model.get_meta(&"local_bounds") as AABB
 	else:
 		_model_bounds = VrmLoader.compute_local_bounds(model)
+	_current_view_angle = _clamp_view_angle(_animator.mode, _store.get_view_angle(_current_model_key, _animator.mode))
 	_fit_camera()
 	_queue_hit_region()
 
@@ -473,18 +572,60 @@ func _find_screen_for_rect(rect: Rect2i) -> int:
 	return best
 
 
-func _fit_camera() -> void:
-	# Fit the character and active floor prop above the counter in the logical canvas.
-	_camera.transform = _camera_home
-	if _animator.mode == "keyboard":
-		_camera.position.y += 0.72
-		_camera.look_at(Vector3(0.0, 0.60, 0.08))
-	elif _animator.mode == "drums":
+func _get_base_camera_pose(mode: String) -> Dictionary:
+	if mode == "keyboard":
+		return {
+			"position": _camera_home.origin + Vector3(0.0, 0.72, 0.0),
+			"focus": Vector3(0.0, 0.60, 0.08),
+		}
+	if mode == "drums":
 		var focus := Vector3(0.0, 0.65, 0.27)
 		# View the whole kit from the floor-tom side so the bass drum clears the boots.
-		_camera.position = focus + (_camera.position - focus).rotated(Vector3.UP, deg_to_rad(-50.0))
-		_camera.position.y += 0.42
-		_camera.look_at(focus)
+		var pos := focus + (_camera_home.origin - focus).rotated(Vector3.UP, deg_to_rad(-50.0))
+		pos.y += 0.42
+		return {"position": pos, "focus": focus}
+	var forward := -_camera_home.basis.z
+	var dist := -_camera_home.origin.z / forward.z
+	return {
+		"position": _camera_home.origin,
+		"focus": _camera_home.origin + forward * dist,
+	}
+
+
+func _clamp_view_angle(mode: String, raw_angle: Vector2) -> Vector2:
+	var base := _get_base_camera_pose(mode)
+	var base_offset := (base["position"] as Vector3) - (base["focus"] as Vector3)
+	var base_horiz := Vector2(base_offset.x, base_offset.z).length()
+	var base_elev_deg := rad_to_deg(atan2(base_offset.y, base_horiz))
+	var clamped_elev_deg := clampf(base_elev_deg + raw_angle.y, MIN_ELEVATION_DEG, MAX_ELEVATION_DEG)
+	return Vector2(wrapf(raw_angle.x, -180.0, 180.0), clamped_elev_deg - base_elev_deg)
+
+
+func _fit_camera() -> void:
+	# Fit the character and active floor prop above the counter in the logical canvas.
+	var base := _get_base_camera_pose(_animator.mode)
+	var focus := base["focus"] as Vector3
+	var base_offset := (base["position"] as Vector3) - focus
+	var radius := base_offset.length()
+	var base_horiz := Vector2(base_offset.x, base_offset.z).length()
+	var base_yaw := atan2(base_offset.x, base_offset.z)
+	var base_elev := atan2(base_offset.y, base_horiz)
+	var target_yaw := base_yaw + deg_to_rad(_current_view_angle.x)
+	var target_elev := clampf(
+		base_elev + deg_to_rad(_current_view_angle.y),
+		deg_to_rad(MIN_ELEVATION_DEG),
+		deg_to_rad(MAX_ELEVATION_DEG)
+	)
+	var cos_elev := cos(target_elev)
+	_camera.position = focus + Vector3(
+		sin(target_yaw) * cos_elev,
+		sin(target_elev),
+		cos(target_yaw) * cos_elev
+	) * radius
+	_camera.look_at(focus, Vector3.UP)
+	var light_yaw := Basis(Vector3.UP, deg_to_rad(_current_view_angle.x))
+	_key_light.basis = light_yaw * _key_light_home_basis
+	_fill_light.basis = light_yaw * _fill_light_home_basis
 	var canvas := Vector2(get_window().content_scale_size)
 	var frustum := tan(deg_to_rad(_camera.fov * 0.5))
 	var half_view := canvas * 0.5
@@ -525,7 +666,12 @@ func _compute_look_target() -> Vector2:
 	var head_screen := Vector2(win.position) + head_vp * dpi_ratio
 	var mouse_screen := Vector2(DisplayServer.mouse_get_position())
 	var delta := mouse_screen - head_screen
-	return Vector2(delta.x / LOOK_RANGE_X_PX, delta.y / LOOK_RANGE_Y_PX)
+	var model_fwd := Vector2(_model_root.global_basis.z.x, _model_root.global_basis.z.z)
+	var cam_dir := Vector2(_camera.global_basis.z.x, _camera.global_basis.z.z)
+	var facing := 1.0
+	if model_fwd.length_squared() > 0.0001 and cam_dir.length_squared() > 0.0001:
+		facing = model_fwd.normalized().dot(cam_dir.normalized())
+	return Vector2((delta.x / LOOK_RANGE_X_PX) * facing, delta.y / LOOK_RANGE_Y_PX)
 
 
 func _on_global_click(button_code: String) -> void:
@@ -561,7 +707,7 @@ func _on_hook_status_changed(ready: bool, message: String) -> void:
 		return
 	if ready:
 		_dot_style.bg_color = Color(0.29, 0.87, 0.50, 1.0)
-		_counter_panel.tooltip_text = "全局点击监听已就绪 | 左键拖动 · 滚轮缩放 · 右键菜单"
+		_counter_panel.tooltip_text = "全局点击监听已就绪 | 左键拖动 · 右键拖动旋转 · 滚轮缩放 · 右键轻点菜单"
 	else:
 		_dot_style.bg_color = Color(0.97, 0.44, 0.44, 1.0)
 		_counter_panel.tooltip_text = message
@@ -594,7 +740,7 @@ func _show_toast(message: String, duration: float = 2.5) -> void:
 
 
 func _queue_hit_region() -> void:
-	if _quiet or _hit_region_pending or DisplayServer.get_name() == "headless":
+	if _quiet or _hit_region_pending or not is_inside_tree() or DisplayServer.get_name() == "headless":
 		return
 	_hit_region_pending = true
 	_hit_region_remaining = HIT_REGION_INTERVAL
