@@ -84,27 +84,84 @@ const TIERS := [
 	},
 ]
 
+const OPENTYPE_WGHT_TAG := 2003265652
+const BUNDLED_SERIF_FONT_PATH := "res://assets/fonts/NotoSerifSC-UI.ttf"
+const BUNDLED_SANS_FONT_PATH := "res://assets/fonts/NotoSansSC-UI.ttf"
+
+static var _base_font_cache: Dictionary = {}
 static var _serif_cache: Dictionary = {}
 static var _sans_cache: Dictionary = {}
 static var _icon_cache: Dictionary = {}
 
 
+static func _configure_font_raster(font: Font) -> void:
+	font.set("antialiasing", TextServer.FONT_ANTIALIASING_GRAY)
+	font.set("hinting", TextServer.HINTING_NORMAL)
+	font.set("subpixel_positioning", TextServer.SUBPIXEL_POSITIONING_DISABLED)
+
+
+static func _wrap_font(base: Font, weight: int, fallbacks: Array[Font] = []) -> FontVariation:
+	var varied := FontVariation.new()
+	varied.base_font = base
+	var variations := base.get_supported_variation_list()
+	if variations.has(OPENTYPE_WGHT_TAG):
+		var axis := variations[OPENTYPE_WGHT_TAG] as Vector3i
+		varied.variation_opentype = {OPENTYPE_WGHT_TAG: clampi(weight, axis.x, axis.y)}
+	if not fallbacks.is_empty():
+		varied.fallbacks = fallbacks
+	return varied
+
+
+static func _load_bundled_font(path: String) -> FontFile:
+	if _base_font_cache.has(path):
+		return _base_font_cache[path] as FontFile
+	var font: FontFile = null
+	if ResourceLoader.exists(path):
+		var loaded := load(path)
+		if loaded is FontFile:
+			font = loaded as FontFile
+			_configure_font_raster(font)
+	_base_font_cache[path] = font
+	return font
+
+
+static func _make_font(
+	bundled_path: String,
+	fallback_families: PackedStringArray,
+	weight: int,
+	extra_fallback: Font = null
+) -> Font:
+	var sys_base := SystemFont.new()
+	sys_base.font_names = fallback_families
+	sys_base.font_weight = weight
+	_configure_font_raster(sys_base)
+	var sys_font := _wrap_font(sys_base, weight)
+	var bundled := _load_bundled_font(bundled_path)
+	if bundled == null:
+		return sys_font
+	var chain: Array[Font] = []
+	if extra_fallback != null:
+		chain.append(extra_fallback)
+	chain.append(sys_font)
+	return _wrap_font(bundled, weight, chain)
+
+
 static func make_serif_font(weight: int = 500) -> Font:
 	if _serif_cache.has(weight):
 		return _serif_cache[weight] as Font
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray([
-		"Noto Serif SC",
-		"Source Han Serif SC",
-		"Georgia",
-		"STSong",
-		"SimSun",
-		"Microsoft YaHei UI",
-	])
-	font.font_weight = weight
-	font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-	font.hinting = TextServer.HINTING_LIGHT
-	font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	var font := _make_font(
+		BUNDLED_SERIF_FONT_PATH,
+		PackedStringArray([
+			"Noto Serif SC",
+			"Source Han Serif SC",
+			"Georgia",
+			"STSong",
+			"SimSun",
+			"Microsoft YaHei UI",
+		]),
+		weight,
+		make_sans_font(weight)
+	)
 	_serif_cache[weight] = font
 	return font
 
@@ -112,30 +169,44 @@ static func make_serif_font(weight: int = 500) -> Font:
 static func make_sans_font(weight: int = 400) -> Font:
 	if _sans_cache.has(weight):
 		return _sans_cache[weight] as Font
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray([
-		"Noto Sans SC",
-		"Source Han Sans SC",
-		"Microsoft YaHei UI",
-		"Segoe UI",
-	])
-	font.font_weight = weight
-	font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
-	font.hinting = TextServer.HINTING_LIGHT
-	font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	var font := _make_font(
+		BUNDLED_SANS_FONT_PATH,
+		PackedStringArray([
+			"Noto Sans SC",
+			"Source Han Sans SC",
+			"Microsoft YaHei UI",
+			"Segoe UI",
+		]),
+		weight
+	)
 	_sans_cache[weight] = font
 	return font
 
 
-static func load_icon(path: String) -> Texture2D:
-	if _icon_cache.has(path):
-		return _icon_cache[path] as Texture2D
+static func load_icon(path: String, max_px: int = 0) -> Texture2D:
+	var cache_key := "%s@%d" % [path, max_px] if max_px > 0 else path
+	if _icon_cache.has(cache_key):
+		return _icon_cache[cache_key] as Texture2D
 	var tex: Texture2D = null
-	if ResourceLoader.exists(path):
+	if max_px > 0:
+		var source := load_icon(path, 0)
+		if source != null:
+			var img := source.get_image()
+			if img != null and not img.is_empty():
+				var longest := maxi(img.get_width(), img.get_height())
+				if longest > max_px:
+					var scale := float(max_px) / float(longest)
+					var w := maxi(1, roundi(img.get_width() * scale))
+					var h := maxi(1, roundi(img.get_height() * scale))
+					img.resize(w, h, Image.INTERPOLATE_LANCZOS)
+					tex = ImageTexture.create_from_image(img)
+			if tex == null:
+				tex = source
+	elif ResourceLoader.exists(path):
 		var loaded := load(path)
 		if loaded is Texture2D:
 			tex = loaded as Texture2D
-	_icon_cache[path] = tex
+	_icon_cache[cache_key] = tex
 	return tex
 
 

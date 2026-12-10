@@ -1,6 +1,7 @@
 extends RefCounted
 
 const SAMPLE_SCALE := 3
+const MAX_GRID_DIM := 160.0
 const EDGE_MARGIN := 2
 
 var _last_mask := PackedByteArray()
@@ -12,8 +13,12 @@ func refresh(window: Window) -> void:
 	var image := window.get_texture().get_image()
 	if image == null or image.is_empty():
 		return
-	# Sample in logical pixels so the cost and padding stay stable when the window is enlarged.
-	var grid := window.content_scale_size / SAMPLE_SCALE
+	# Cap the mask resolution so cost and edge padding stay bounded when enlarged.
+	var win_size := Vector2(window.size)
+	if win_size.x <= 0.0 or win_size.y <= 0.0:
+		return
+	var divisor := maxf(float(SAMPLE_SCALE), maxf(win_size.x, win_size.y) / MAX_GRID_DIM)
+	var grid := Vector2i((win_size / divisor).round()).maxi(1)
 	while image.get_width() >= grid.x * 2 and image.get_height() >= grid.y * 2:
 		image.shrink_x2()
 	image.resize(grid.x, grid.y, Image.INTERPOLATE_BILINEAR)

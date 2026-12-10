@@ -6,8 +6,8 @@ const LIFETIME_SEC := 0.92
 const BURST_LIFETIME_SEC := 1.05
 const RISE_SPEED_PX := 36.0
 const COALESCE_WINDOW_SEC := 0.06
-const PAD_TOP := 36.0
-const MAX_SPAWN_Y := 298.0
+const PAD_TOP := 32.0
+const PAD_BOTTOM := 96.0
 
 var _pool: Array[Dictionary] = []
 var _rng := RandomNumberGenerator.new()
@@ -19,7 +19,7 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	clip_contents = true
 	_rng.randomize()
-	var font := StageTheme.make_serif_font(600)
+	var font := StageTheme.make_sans_font(600)
 	for _i in range(MAX_POOL):
 		var box := HBoxContainer.new()
 		box.visible = false
@@ -28,7 +28,7 @@ func _ready() -> void:
 		box.add_theme_constant_override("separation", 3)
 
 		var icon := TextureRect.new()
-		icon.custom_minimum_size = Vector2(17, 17)
+		icon.custom_minimum_size = Vector2(16, 16)
 		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -38,11 +38,12 @@ func _ready() -> void:
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		label.add_theme_font_override("font", font)
 		label.add_theme_font_size_override("font_size", 14)
-		label.add_theme_constant_override("outline_size", 2)
-		label.add_theme_color_override("font_outline_color", Color(0.08, 0.09, 0.14, 0.58))
-		label.add_theme_constant_override("shadow_size", 6)
+		label.add_theme_constant_override("outline_size", 3)
+		label.add_theme_color_override("font_outline_color", Color(0.08, 0.09, 0.14, 0.90))
+		label.add_theme_constant_override("shadow_outline_size", 2)
 		label.add_theme_constant_override("shadow_offset_x", 0)
 		label.add_theme_constant_override("shadow_offset_y", 1)
+		label.add_theme_color_override("font_shadow_color", Color(0.05, 0.06, 0.10, 0.42))
 		box.add_child(label)
 
 		add_child(box)
@@ -99,7 +100,6 @@ func spawn_click(anchor_pos: Vector2, canvas_size: Vector2, mode: String, tier_i
 
 	var tier := StageTheme.get_tier_info(tier_index)
 	var accent := tier["accent"] as Color
-	var glow := tier["glow"] as Color
 	var slot := _acquire_slot()
 	var entry := _pool[slot]
 	var box := entry["node"] as HBoxContainer
@@ -108,20 +108,21 @@ func spawn_click(anchor_pos: Vector2, canvas_size: Vector2, mode: String, tier_i
 
 	icon.texture = _pick_tier_vfx_texture(tier)
 	icon.visible = icon.texture != null
-	icon.custom_minimum_size = Vector2(17, 17)
+	icon.custom_minimum_size = Vector2(16, 16)
 	label.visible = true
 	label.text = "%s+1" % metric
-	label.add_theme_color_override("font_color", StageTheme.TEXT_PRIMARY.lerp(accent, 0.36))
-	label.add_theme_color_override("font_shadow_color", glow)
+	label.add_theme_color_override("font_color", StageTheme.TEXT_PRIMARY.lerp(accent, 0.28))
 
 	box.reset_size()
 	var half_w := maxf(34.0, box.get_combined_minimum_size().x * 0.5)
 	_side_sign = -_side_sign
-	var raw_x := anchor_pos.x + _side_sign * _rng.randf_range(82.0, 112.0)
-	var raw_y := anchor_pos.y + _rng.randf_range(-52.0, -10.0)
+	var spread_min := clampf(canvas_size.x * 0.17, 36.0, 120.0)
+	var spread_max := clampf(canvas_size.x * 0.23, 52.0, 160.0)
+	var raw_x := anchor_pos.x + _side_sign * _rng.randf_range(spread_min, spread_max)
+	var raw_y := anchor_pos.y + _rng.randf_range(-44.0, -10.0)
 	var min_x := minf(canvas_size.x * 0.5, half_w + 10.0)
 	var max_x := maxf(min_x, canvas_size.x - min_x)
-	var max_y := maxf(PAD_TOP, minf(MAX_SPAWN_Y, canvas_size.y - 120.0))
+	var max_y := maxf(PAD_TOP, canvas_size.y - PAD_BOTTOM)
 
 	entry["active"] = true
 	entry["elapsed"] = 0.0
@@ -156,18 +157,18 @@ func spawn_tier_up(anchor_pos: Vector2, canvas_size: Vector2, tier_index: int) -
 		var label := entry["label"] as Label
 		var vfx_indices := tier["vfx"] as Array
 		var icon_idx := int(vfx_indices[i % vfx_indices.size()])
-		icon.texture = StageTheme.load_icon(str(StageTheme.VFX_ICON_PATHS[icon_idx]))
+		icon.texture = StageTheme.load_icon(str(StageTheme.VFX_ICON_PATHS[icon_idx]), 20)
 		if icon.texture == null:
 			continue
 		icon.visible = true
-		icon.custom_minimum_size = Vector2(21, 21)
+		icon.custom_minimum_size = Vector2(20, 20)
 		label.visible = false
 		box.reset_size()
 
 		var offset := offsets[i] as Vector2
 		var clamped := Vector2(
 			clampf(anchor_pos.x + offset.x, 22.0, maxf(22.0, canvas_size.x - 22.0)),
-			clampf(anchor_pos.y + offset.y, 26.0, maxf(26.0, canvas_size.y - 120.0))
+			clampf(anchor_pos.y + offset.y, 26.0, maxf(26.0, canvas_size.y - PAD_BOTTOM))
 		)
 		entry["active"] = true
 		entry["elapsed"] = 0.0
@@ -209,7 +210,7 @@ func _acquire_slot() -> int:
 func _pick_tier_vfx_texture(tier: Dictionary) -> Texture2D:
 	var choices := tier["vfx"] as Array
 	var icon_idx := int(choices[_rng.randi_range(0, choices.size() - 1)])
-	return StageTheme.load_icon(str(StageTheme.VFX_ICON_PATHS[icon_idx]))
+	return StageTheme.load_icon(str(StageTheme.VFX_ICON_PATHS[icon_idx]), 16)
 
 
 func _apply_entry_frame(entry: Dictionary) -> void:
@@ -222,8 +223,8 @@ func _apply_entry_frame(entry: Dictionary) -> void:
 	var sway_x := sin(elapsed * 5.2 + float(entry["sway_phase"])) * float(entry["sway_amp"]) * t
 	var rise_y := float(entry["rise_speed"]) * elapsed
 	var box_size := box.get_combined_minimum_size()
-	box.position = origin + Vector2(drift_x + sway_x - box_size.x * 0.5, -rise_y - box_size.y * 0.5)
-	box.pivot_offset = box_size * 0.5
+	box.position = (origin + Vector2(drift_x + sway_x - box_size.x * 0.5, -rise_y - box_size.y * 0.5)).round()
+	box.pivot_offset = (box_size * 0.5).round()
 
 	var pop_scale := 1.0
 	if t < 0.16:

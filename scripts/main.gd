@@ -9,7 +9,7 @@ const LOOK_RANGE_Y_PX := 320.0
 const SCREEN_MARGIN_PX := 24
 const SNAP_BOTTOM_THRESHOLD_PX := 28
 const FRAME_MARGIN_PX := 16.0
-const STAGE_BOTTOM_PX := 360.0
+const HUD_BOTTOM_RESERVE_PX := 66.0
 const HIT_REGION_INTERVAL := 1.0 / 20.0
 const IDLE_BOB_AMPLITUDE := 0.018
 const IDLE_BOB_SPEED := 2.1
@@ -148,9 +148,12 @@ func _process(delta: float) -> void:
 	if _pet_stage != null:
 		_pet_stage.update(delta)
 
-	var pulse_scale := 1.0 + sin(_counter_pulse * PI) * 0.10
-	_metric_label.pivot_offset = _metric_label.size * 0.5
-	_metric_label.scale = Vector2(pulse_scale, pulse_scale)
+	if _counter_pulse > 0.0:
+		var pulse_scale := 1.0 + sin(_counter_pulse * PI) * 0.10
+		_metric_label.pivot_offset = (_metric_label.size * 0.5).round()
+		_metric_label.scale = Vector2(pulse_scale, pulse_scale)
+	elif _metric_label.scale != Vector2.ONE:
+		_metric_label.scale = Vector2.ONE
 
 	var target_accent := StageTheme.get_tier_info(_current_tier_index)["accent"] as Color
 	if not _display_accent.is_equal_approx(target_accent):
@@ -247,7 +250,10 @@ func _finish_drag() -> void:
 	if not _dragging:
 		return
 	_dragging = false
+	var prev_size := get_window().size
 	_layout_window(_animator.mode, true)
+	if get_window().size != prev_size:
+		_fit_camera()
 	_store.set_window_position(get_window().position)
 	_queue_hit_region()
 
@@ -293,8 +299,8 @@ func _configure_window() -> void:
 	win.transparent = true
 	win.borderless = true
 	win.always_on_top = true
-	win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-	win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+	win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	win.content_scale_size = Vector2i.ZERO
 	var wid := win.get_window_id()
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_TRANSPARENT, true, wid)
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true, wid)
@@ -302,7 +308,7 @@ func _configure_window() -> void:
 
 
 func _setup_hud_theme() -> void:
-	_pill_style = StageTheme.make_box(StageTheme.PILL_BG, 20, StageTheme.RIM_BASE, 1)
+	_pill_style = StageTheme.make_box(StageTheme.PILL_BG, 18, StageTheme.RIM_BASE, 1)
 	_pill_style.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
 	_pill_style.shadow_size = 5
 	_pill_style.shadow_offset = Vector2(0, 2)
@@ -319,31 +325,31 @@ func _setup_hud_theme() -> void:
 	_jewel_style = StageTheme.make_box(StageTheme.STATUS_STARTING, 3)
 	_status_jewel.add_theme_stylebox_override("panel", _jewel_style)
 
-	_metric_label.add_theme_font_override("font", StageTheme.make_serif_font(600))
-	_metric_label.add_theme_font_size_override("font_size", 15)
+	_metric_label.add_theme_font_override("font", StageTheme.make_sans_font(600))
+	_metric_label.add_theme_font_size_override("font_size", 14)
 	_metric_label.add_theme_color_override("font_color", StageTheme.TEXT_PRIMARY)
-	_metric_label.add_theme_constant_override("shadow_size", 3)
+	_metric_label.add_theme_constant_override("shadow_outline_size", 1)
 	_metric_label.add_theme_constant_override("shadow_offset_y", 1)
-	_metric_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.35))
+	_metric_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.38))
 
 	_progress_track.add_theme_stylebox_override("panel", StageTheme.make_box(Color(1.0, 1.0, 1.0, 0.14), 1))
 	_progress_fill_style = StageTheme.make_box(_display_accent, 1)
 	_progress_fill.add_theme_stylebox_override("panel", _progress_fill_style)
 
-	_menu_btn_normal = StageTheme.make_box(StageTheme.PILL_BG, 20, StageTheme.RIM_BASE, 1, 9, 9)
+	_menu_btn_normal = StageTheme.make_box(StageTheme.PILL_BG, 18, StageTheme.RIM_BASE, 1, 8, 8)
 	_menu_btn_normal.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
 	_menu_btn_normal.shadow_size = 5
 	_menu_btn_normal.shadow_offset = Vector2(0, 2)
-	_menu_btn_hover = StageTheme.make_box(StageTheme.PILL_BG_HOVER, 20, StageTheme.RIM_BASE, 1, 9, 9)
+	_menu_btn_hover = StageTheme.make_box(StageTheme.PILL_BG_HOVER, 18, StageTheme.RIM_BASE, 1, 8, 8)
 	_menu_btn_hover.shadow_color = Color(0.0, 0.0, 0.0, 0.28)
 	_menu_btn_hover.shadow_size = 6
 	_menu_btn_hover.shadow_offset = Vector2(0, 2)
-	var pressed_style := StageTheme.make_box(StageTheme.PILL_BG_PRESSED, 20, StageTheme.RIM_BASE, 1, 10, 10)
+	var pressed_style := StageTheme.make_box(StageTheme.PILL_BG_PRESSED, 18, StageTheme.RIM_BASE, 1, 9, 9)
 	_menu_button.add_theme_stylebox_override("normal", _menu_btn_normal)
 	_menu_button.add_theme_stylebox_override("hover", _menu_btn_hover)
 	_menu_button.add_theme_stylebox_override("pressed", pressed_style)
 	_menu_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	var menu_tex := StageTheme.load_icon(StageTheme.MENU_ICON_PATH)
+	var menu_tex := StageTheme.load_icon(StageTheme.MENU_ICON_PATH, 20)
 	if menu_tex != null:
 		_menu_button.icon = menu_tex
 		_menu_button.text = ""
@@ -701,6 +707,7 @@ func _mount_model(model: Node3D, model_path: String = "") -> void:
 func _set_zoom(value: float, immediate: bool = false) -> void:
 	_store.set_model_scale(value)
 	_layout_window(_animator.mode, true)
+	_fit_camera()
 	_store.set_window_position(get_window().position)
 	if immediate:
 		_store.flush()
@@ -723,7 +730,6 @@ func _layout_window(mode: String, preserve_bottom: bool) -> void:
 		var screen_scale := Vector2(usable.size) / Vector2(base_size)
 		zoom = minf(zoom, minf(screen_scale.x, screen_scale.y))
 	var target := Vector2i((Vector2(base_size) * zoom).round())
-	win.content_scale_size = base_size
 	if old_rect.size != target:
 		win.size = target
 	if not usable.has_area():
@@ -806,13 +812,16 @@ func _fit_camera() -> void:
 	var light_yaw := Basis(Vector3.UP, deg_to_rad(_current_view_angle.x))
 	_key_light.basis = light_yaw * _key_light_home_basis
 	_fill_light.basis = light_yaw * _fill_light_home_basis
-	var canvas := Vector2(get_window().content_scale_size)
+	var canvas := Vector2(get_window().size)
+	if canvas.x <= 0.0 or canvas.y <= 0.0:
+		return
 	var frustum := tan(deg_to_rad(_camera.fov * 0.5))
 	var half_view := canvas * 0.5
+	var stage_bottom := maxf(half_view.y + 16.0, canvas.y - HUD_BOTTOM_RESERVE_PX)
 	var limits := Vector3(
-		frustum * (half_view.x - FRAME_MARGIN_PX) / half_view.y,
-		frustum * (half_view.y - FRAME_MARGIN_PX) / half_view.y,
-		frustum * (STAGE_BOTTOM_PX - half_view.y) / half_view.y
+		frustum * maxf(16.0, half_view.x - FRAME_MARGIN_PX) / half_view.y,
+		frustum * maxf(16.0, half_view.y - FRAME_MARGIN_PX) / half_view.y,
+		frustum * (stage_bottom - half_view.y) / half_view.y
 	)
 	var model_space := _camera.global_transform.affine_inverse() * _model_root.global_transform
 	var retreat := _frame_retreat(_model_bounds, model_space, limits)
@@ -884,7 +893,7 @@ func _on_global_click(button_code: String) -> void:
 	if _current_model != null and _current_model.has_method("on_click_tap"):
 		_current_model.call("on_click_tap")
 	if _store.show_effects:
-		var canvas := Vector2(get_window().content_scale_size)
+		var canvas := Vector2(get_window().size)
 		var anchor := _compute_vfx_anchor(canvas)
 		_vfx_layer.spawn_click(anchor, canvas, _animator.mode, _current_tier_index)
 		if leveled_up:
@@ -925,7 +934,7 @@ func _refresh_counter_ui() -> void:
 	var mode := _animator.mode if _current_model != null else _store.stage_mode
 	var metric := StageTheme.get_metric_word(mode)
 	var tier := StageTheme.get_tier_info(_current_tier_index)
-	_tier_icon.texture = StageTheme.load_icon(str(tier["icon"]))
+	_tier_icon.texture = StageTheme.load_icon(str(tier["icon"]), 20)
 	_tier_icon.visible = _tier_icon.texture != null
 	_metric_label.text = "%s +%s" % [metric, StageTheme.format_int(today)]
 	var seg_progress := StageTheme.get_tier_segment_progress(today)
