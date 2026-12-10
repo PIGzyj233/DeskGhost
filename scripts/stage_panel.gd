@@ -10,6 +10,7 @@ signal show_effects_toggled(enabled: bool)
 signal count_all_buttons_toggled(enabled: bool)
 signal snap_to_bottom_toggled(enabled: bool)
 signal auto_hide_counter_toggled(enabled: bool)
+signal auto_start_toggled(enabled: bool)
 signal load_vrm_requested()
 signal reset_view_angle_requested()
 signal reset_today_requested()
@@ -253,6 +254,8 @@ func sync_state(state: Dictionary) -> void:
 	_update_toggle_visual("count_all_buttons", bool(state.get("count_all_buttons", true)), accent)
 	_update_toggle_visual("snap_to_bottom", bool(state.get("snap_to_bottom", false)), accent)
 	_update_toggle_visual("auto_hide_counter", bool(state.get("auto_hide_counter", false)), accent)
+	if _toggle_pairs.has("auto_start"):
+		_update_toggle_visual("auto_start", bool(state.get("auto_start", false)), accent)
 
 	_reset_angle_btn.disabled = not bool(state.get("has_view_angle", false))
 	var has_tray := bool(state.get("has_tray", false))
@@ -687,6 +690,8 @@ func _build_settings_section() -> VBoxContainer:
 	grid.add_child(_build_toggle_strip("snap_to_bottom", "吸附底边", snap_to_bottom_toggled))
 	grid.add_child(_build_toggle_strip("auto_hide_counter", "自动隐藏计数", auto_hide_counter_toggled))
 	col.add_child(grid)
+	if OS.has_feature("windows"):
+		col.add_child(_build_toggle_strip("auto_start", "开机自启动", auto_start_toggled))
 	return col
 
 

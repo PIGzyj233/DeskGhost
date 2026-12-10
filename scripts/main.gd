@@ -410,6 +410,14 @@ func _setup_stage_panel() -> void:
 		_apply_runtime_preferences()
 		_sync_stage_panel()
 	)
+	_stage_panel.auto_start_toggled.connect(func(enabled: bool) -> void:
+		var ok := GlobalClickListener.set_autostart_enabled(enabled)
+		_sync_stage_panel()
+		if ok:
+			_show_toast("已开启开机自启动" if enabled else "已关闭开机自启动")
+		else:
+			_show_toast("无法更新开机自启动设置", 3.5, StageTheme.STATUS_ERROR)
+	)
 	_stage_panel.load_vrm_requested.connect(func() -> void: _file_dialog.popup_centered_ratio(0.6))
 	_stage_panel.reset_view_angle_requested.connect(_reset_current_view_angle)
 	_stage_panel.reset_today_requested.connect(func() -> void:
@@ -490,9 +498,10 @@ func _setup_tray_icon() -> void:
 		return
 	_tray_icon = StatusIndicator.new()
 	_tray_icon.tooltip = "DeskGhost · 小云演出台"
-	var icon_tex := load("res://icon.svg")
-	if icon_tex is Texture2D:
-		_tray_icon.icon = icon_tex as Texture2D
+	var tray_px := clampi(roundi(16.0 * maxf(1.0, DisplayServer.screen_get_scale(DisplayServer.get_primary_screen()))), 16, 64)
+	var icon_tex := StageTheme.load_icon(StageTheme.TRAY_ICON_PATH, tray_px)
+	if icon_tex != null:
+		_tray_icon.icon = icon_tex
 	_tray_icon.pressed.connect(_on_tray_pressed)
 	add_child(_tray_icon)
 
@@ -546,6 +555,7 @@ func _sync_stage_panel() -> void:
 		"count_all_buttons": _store.count_all_buttons,
 		"snap_to_bottom": _store.snap_to_bottom,
 		"auto_hide_counter": _store.auto_hide_counter,
+		"auto_start": GlobalClickListener.is_autostart_enabled(),
 		"has_view_angle": _store.has_view_angle(_current_model_key, _animator.mode),
 		"has_tray": _tray_icon != null,
 		"quiet": _quiet,

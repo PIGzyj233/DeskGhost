@@ -8,12 +8,14 @@ config_version=5
 
 config/name="DeskGhost"
 config/description="Minimal Windows 3D VRM desktop pet with global mouse click counter."
+config/version="1.0.0"
 run/main_scene="res://scenes/main.tscn"
 run/max_fps=60
 config/features=PackedStringArray("4.7", "GL Compatibility")
 boot_splash/bg_color=Color(0, 0, 0, 0)
 boot_splash/show_image=false
-config/icon="res://icon.svg"
+config/icon="res://assets/branding/app_icon.png"
+config/windows_native_icon="res://assets/branding/deskghost.ico"
 
 [display]
 

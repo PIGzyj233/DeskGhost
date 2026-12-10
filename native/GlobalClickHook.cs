@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace VrmDesktopPet
 {
@@ -30,6 +31,8 @@ namespace VrmDesktopPet
         private const int TrayStyleCheckMsec = 100;
         private const uint INFINITE = 0xFFFFFFFF;
         private const int ERROR_INVALID_PARAMETER = 87;
+        private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        private const string RunValueName = "DeskGhost";
 
         private delegate IntPtr LowLevelHookProc(int nCode, IntPtr wParam, IntPtr lParam);
 
@@ -161,6 +164,18 @@ namespace VrmDesktopPet
                 return MoveFileExW(args[1], args[2], MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
                     ? 0 : Marshal.GetLastWin32Error();
             }
+            if (args.Length == 1 && args[0] == "--get-autostart")
+            {
+                return PrintAutoStart();
+            }
+            if (args.Length == 2 && args[0] == "--set-autostart")
+            {
+                return SetAutoStart(args[1]);
+            }
+            if (args.Length == 1 && args[0] == "--clear-autostart")
+            {
+                return ClearAutoStart();
+            }
 
             int parentPid;
             long hwnd;
@@ -195,6 +210,70 @@ namespace VrmDesktopPet
                 {
                     registration.Unregister(null);
                 }
+            }
+        }
+
+        private static int PrintAutoStart()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, false))
+                {
+                    string value = key == null ? null : key.GetValue(RunValueName) as string;
+                    if (!string.IsNullOrEmpty(value) && value.Trim().Length > 0)
+                    {
+                        Console.Out.WriteLine("1");
+                    }
+                    return 0;
+                }
+            }
+            catch (Exception)
+            {
+                return 1;
+            }
+        }
+
+        private static int SetAutoStart(string command)
+        {
+            string trimmed = command == null ? string.Empty : command.Trim();
+            if (trimmed.Length == 0)
+            {
+                return 1;
+            }
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKeyPath))
+                {
+                    if (key == null)
+                    {
+                        return 1;
+                    }
+                    key.SetValue(RunValueName, trimmed, RegistryValueKind.String);
+                    return 0;
+                }
+            }
+            catch (Exception)
+            {
+                return 1;
+            }
+        }
+
+        private static int ClearAutoStart()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKeyPath, true))
+                {
+                    if (key != null)
+                    {
+                        key.DeleteValue(RunValueName, false);
+                    }
+                    return 0;
+                }
+            }
+            catch (Exception)
+            {
+                return 1;
             }
         }
 

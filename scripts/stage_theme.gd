@@ -25,6 +25,7 @@ const STATUS_READY := Color(0.45, 0.88, 0.68, 1.0)
 const STATUS_ERROR := Color(0.96, 0.45, 0.48, 1.0)
 
 const ALLOWED_FPS := [30, 45, 60]
+const TRAY_ICON_PATH := "res://assets/branding/app_icon.png"
 const MENU_ICON_PATH := "res://assets/ui/icon_menu.png"
 const HEADER_ORNAMENT_PATH := "res://assets/ui/ornament_header.png"
 const VFX_ICON_PATHS := [

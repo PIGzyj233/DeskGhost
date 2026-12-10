@@ -187,3 +187,34 @@ static func resolve_hook_executable() -> String:
 		if FileAccess.file_exists(path):
 			return path
 	return ""
+
+
+static func get_autostart_command() -> String:
+	var exe := OS.get_executable_path().replace("/", "\\")
+	if OS.has_feature("standalone"):
+		return "\"%s\"" % exe
+	var proj := ProjectSettings.globalize_path("res://").simplify_path().replace("/", "\\").trim_suffix("\\")
+	return "\"%s\" --path \"%s\"" % [exe, proj]
+
+
+static func is_autostart_enabled() -> bool:
+	if not OS.has_feature("windows"):
+		return false
+	var exe_path := resolve_hook_executable()
+	if exe_path.is_empty():
+		return false
+	var output: Array = []
+	if OS.execute(exe_path, PackedStringArray(["--get-autostart"]), output) != OK or output.is_empty():
+		return false
+	return str(output[0]).strip_edges() == "1"
+
+
+static func set_autostart_enabled(enabled: bool) -> bool:
+	if not OS.has_feature("windows"):
+		return false
+	var exe_path := resolve_hook_executable()
+	if exe_path.is_empty():
+		return false
+	var args := PackedStringArray(["--set-autostart", get_autostart_command()]) if enabled \
+		else PackedStringArray(["--clear-autostart"])
+	return OS.execute(exe_path, args) == OK
