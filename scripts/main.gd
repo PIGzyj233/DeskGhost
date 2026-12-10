@@ -20,7 +20,22 @@ const MAX_ELEVATION_DEG := 75.0
 const HUD_AUTO_HIDE_DELAY_SEC := 4.0
 const HUD_FADE_SPEED := 3.8
 const MENU_REOPEN_GUARD_MSEC := 180
+const MOBILE_LOGICAL_SIZE := Vector2i(412, 915)
+const MOBILE_LANDSCAPE_LOGICAL_SIZE := Vector2i(915, 560)
+const MOBILE_ORBIT_THRESHOLD_PX := 10.0
+const MOBILE_ORBIT_SENSITIVITY_DEG_PER_PX := 0.52
+const MOBILE_TOUCH_LOOK_HOLD_SEC := 2.6
+const MOBILE_MIN_CAMERA_DIST := 0.45
+const MOBILE_DOCK_HEIGHT_PX := 58.0
+const MOBILE_DOCK_BOTTOM_GAP_PX := 18.0
+const MOBILE_MODE_LABELS := {
+	"idle": "待机",
+	"sing": "唱歌",
+	"keyboard": "电子琴",
+	"drums": "架子鼓",
+}
 
+@onready var _world_env: WorldEnvironment = $WorldEnvironment
 @onready var _camera: Camera3D = $Camera3D
 @onready var _camera_home: Transform3D = _camera.transform
 @onready var _key_light: DirectionalLight3D = $KeyLight
@@ -82,13 +97,31 @@ var _hook_message := ""
 var _pill_hovered := false
 var _hud_idle_sec := 0.0
 var _panel_hidden_msec := -1000
+var _is_mobile := false
+var _mobile_backdrop_ready := false
+var _mobile_mode_dock: PanelContainer = null
+var _mobile_dock_style: StyleBoxFlat = null
+var _mobile_mode_buttons: Dictionary = {}
+var _mobile_mode_labels: Dictionary = {}
+var _touches: Dictionary = {}
+var _touch_tap_active := false
+var _touch_orbiting := false
+var _pinching := false
+var _touch_press_pos := Vector2.ZERO
+var _touch_last_pos := Vector2.ZERO
+var _pinch_start_dist := 1.0
+var _pinch_start_scale := 1.0
+var _touch_look_target := Vector2.ZERO
+var _touch_look_remaining := 0.0
 
 
 func _ready() -> void:
+	_is_mobile = _is_mobile or OS.has_feature("android") or OS.has_feature("ios")
 	Engine.max_fps = 60
 	_configure_window()
 	_hud_layer.hide()
-	_hit_region.clear(get_window())
+	if not _is_mobile:
+		_hit_region.clear(get_window())
 	_click_listener.instance_decided.connect(_on_instance_decided)
 	_click_listener.show_requested.connect(_restore_pet)
 	_click_listener.click_received.connect(_on_global_click)
@@ -114,16 +147,24 @@ func _on_instance_decided(is_owner: bool) -> void:
 	_display_accent = StageTheme.get_tier_info(_current_tier_index)["accent"] as Color
 	_layout_window(_store.stage_mode, false)
 	_setup_stage_panel()
-	_setup_tray_icon()
+	if _is_mobile:
+		_setup_mobile_controls()
+	else:
+		_setup_tray_icon()
 	_apply_runtime_preferences()
 	_refresh_counter_ui()
 	_apply_accent_colors(_display_accent)
 
-	_file_dialog.file_selected.connect(_on_vrm_file_selected)
-	get_window().files_dropped.connect(_on_files_dropped)
+	if not _is_mobile:
+		_file_dialog.file_selected.connect(_on_vrm_file_selected)
+		get_window().files_dropped.connect(_on_files_dropped)
 	get_window().focus_exited.connect(_finish_pointer_actions)
 
 	_load_initial_model()
+	if _is_mobile:
+		_layout_mobile_hud()
+		_fit_camera()
+		_show_toast("轻点互动 · 拖动旋转 · 双指缩放", 3.4)
 	_queue_hit_region()
 
 
@@ -139,6 +180,10 @@ func _process(delta: float) -> void:
 		return
 	_idle_time += delta
 	_counter_pulse = maxf(0.0, _counter_pulse - delta * 8.0)
+	if _touch_look_remaining > 0.0:
+		_touch_look_remaining = maxf(0.0, _touch_look_remaining - delta)
+		if _touch_look_remaining <= 0.0:
+			_touch_look_target = Vector2.ZERO
 
 	var is_wide_instrument := _animator.mode == "keyboard" or _animator.mode == "drums"
 	_pet_pivot.position.y = sin(_idle_time * IDLE_BOB_SPEED) * IDLE_BOB_AMPLITUDE * (0.45 if is_wide_instrument else 1.0)
@@ -199,7 +244,7 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if not _owns_state or _quiet:
+	if _is_mobile or not _owns_state or _quiet:
 		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -232,6 +277,84 @@ func _input(event: InputEvent) -> void:
 			_set_zoom(_store.model_scale - 0.08, false)
 
 
+func _unhandled_input(event: InputEvent) -> void:
+	if not _is_mobile or not _owns_state or _quiet or _stage_panel.visible:
+		return
+	if event is InputEventScreenTouch:
+		var touch := event as InputEventScreenTouch
+		if touch.pressed:
+			if _touches.is_empty() and _is_point_on_mobile_ui(touch.position):
+				return
+			_touches[touch.index] = touch.position
+			if _touches.size() == 1:
+				_touch_tap_active = true
+				_touch_orbiting = false
+				_pinching = false
+				_touch_press_pos = touch.position
+				_touch_last_pos = touch.position
+			elif _touches.size() == 2:
+				if _touch_orbiting:
+					_commit_view_angle()
+					_touch_orbiting = false
+				_touch_tap_active = false
+				_pinching = true
+				var pts := _touches.values()
+				_pinch_start_dist = maxf(1.0, (pts[0] as Vector2).distance_to(pts[1] as Vector2))
+				_pinch_start_scale = _store.model_scale
+			else:
+				_touch_tap_active = false
+		else:
+			if not _touches.has(touch.index):
+				return
+			_touches.erase(touch.index)
+			if _touches.is_empty():
+				if _touch_tap_active and not _touch_orbiting:
+					_set_touch_look(touch.position)
+					_on_global_click("L")
+				elif _touch_orbiting:
+					_commit_view_angle()
+				elif _pinching:
+					_store.flush()
+				_touch_tap_active = false
+				_touch_orbiting = false
+				_pinching = false
+			elif _touches.size() == 1:
+				if _pinching:
+					_pinching = false
+					_store.flush()
+				_touch_last_pos = _touches.values()[0] as Vector2
+	elif event is InputEventScreenDrag:
+		var drag := event as InputEventScreenDrag
+		if not _touches.has(drag.index):
+			return
+		_touches[drag.index] = drag.position
+		if _touches.size() == 1:
+			if not _touch_orbiting and drag.position.distance_to(_touch_press_pos) >= MOBILE_ORBIT_THRESHOLD_PX:
+				_touch_orbiting = true
+				_touch_tap_active = false
+				_touch_last_pos = drag.position
+			elif _touch_orbiting:
+				var delta_px := drag.position - _touch_last_pos
+				_touch_last_pos = drag.position
+				var next_angle := _current_view_angle + Vector2(
+					-delta_px.x * MOBILE_ORBIT_SENSITIVITY_DEG_PER_PX,
+					delta_px.y * MOBILE_ORBIT_SENSITIVITY_DEG_PER_PX
+				)
+				set_view_angle(next_angle, false)
+		elif _touches.size() >= 2:
+			var pts := _touches.values()
+			var dist := (pts[0] as Vector2).distance_to(pts[1] as Vector2)
+			_pinching = true
+			_set_zoom(_pinch_start_scale * (dist / _pinch_start_dist), false)
+
+
+func _is_point_on_mobile_ui(viewport_pos: Vector2) -> bool:
+	if _is_point_on_hud(viewport_pos):
+		return true
+	return _mobile_mode_dock != null and _mobile_mode_dock.visible \
+		and _mobile_mode_dock.get_global_rect().has_point(viewport_pos)
+
+
 func _is_point_on_hud(viewport_pos: Vector2) -> bool:
 	return _hud_bar.visible and _hud_bar.modulate.a > 0.05 and _hud_bar.get_global_rect().has_point(viewport_pos)
 
@@ -244,6 +367,28 @@ func _is_point_on_menu_button(viewport_pos: Vector2) -> bool:
 func _finish_pointer_actions() -> void:
 	_finish_drag()
 	_finish_orbit()
+	_finish_touch_actions()
+
+
+func _finish_touch_actions() -> void:
+	if _touch_orbiting:
+		_commit_view_angle()
+	elif _pinching:
+		_store.flush()
+	_touches.clear()
+	_touch_tap_active = false
+	_touch_orbiting = false
+	_pinching = false
+
+
+func _commit_view_angle() -> void:
+	_store.set_view_angle(_current_model_key, _animator.mode, _current_view_angle, true)
+	if not _store.has_view_angle(_current_model_key, _animator.mode):
+		_current_view_angle = Vector2.ZERO
+		_fit_camera()
+	if _stage_panel.visible:
+		_sync_stage_panel()
+	_queue_hit_region()
 
 
 func _finish_drag() -> void:
@@ -278,6 +423,16 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		_shutdown()
 		get_tree().quit()
+	elif what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_finish_touch_actions()
+		if _owns_state:
+			_store.flush()
+	elif what == NOTIFICATION_WM_GO_BACK_REQUEST and _is_mobile:
+		if _stage_panel.visible:
+			_stage_panel.hide()
+		else:
+			_shutdown()
+			get_tree().quit()
 
 
 func _exit_tree() -> void:
@@ -295,6 +450,18 @@ func _shutdown() -> void:
 
 func _configure_window() -> void:
 	var win := get_window()
+	if _is_mobile:
+		win.transparent_bg = false
+		win.transparent = false
+		win.borderless = false
+		win.always_on_top = false
+		win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+		win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		_sync_mobile_content_scale()
+		if not get_viewport().size_changed.is_connected(_on_mobile_viewport_resized):
+			get_viewport().size_changed.connect(_on_mobile_viewport_resized)
+		_setup_mobile_backdrop()
+		return
 	win.transparent_bg = true
 	win.transparent = true
 	win.borderless = true
@@ -305,6 +472,216 @@ func _configure_window() -> void:
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_TRANSPARENT, true, wid)
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true, wid)
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_ALWAYS_ON_TOP, true, wid)
+
+
+func _setup_mobile_backdrop() -> void:
+	if _mobile_backdrop_ready:
+		return
+	_mobile_backdrop_ready = true
+	var env := _world_env.environment.duplicate() as Environment
+	var sky_mat := ProceduralSkyMaterial.new()
+	var horizon := Color(0.168, 0.206, 0.308, 1.0)
+	sky_mat.sky_top_color = Color(0.105, 0.132, 0.212, 1.0)
+	sky_mat.sky_horizon_color = horizon
+	sky_mat.ground_horizon_color = horizon
+	sky_mat.ground_bottom_color = Color(0.082, 0.102, 0.164, 1.0)
+	sky_mat.sky_curve = 0.28
+	sky_mat.ground_curve = 0.22
+	sky_mat.sun_angle_max = 0.0
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	env.background_mode = Environment.BG_SKY
+	env.sky = sky
+	_world_env.environment = env
+
+	var grad := Gradient.new()
+	grad.colors = PackedColorArray([Color(0.03, 0.04, 0.08, 0.44), Color(0.03, 0.04, 0.08, 0.0)])
+	grad.offsets = PackedFloat32Array([0.0, 1.0])
+	var grad_tex := GradientTexture2D.new()
+	grad_tex.gradient = grad
+	grad_tex.fill = GradientTexture2D.FILL_RADIAL
+	grad_tex.fill_from = Vector2(0.5, 0.5)
+	grad_tex.fill_to = Vector2(0.5, 0.0)
+	grad_tex.width = 128
+	grad_tex.height = 128
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.albedo_texture = grad_tex
+	var disc := MeshInstance3D.new()
+	disc.name = "MobileFloorShadow"
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(2.6, 2.6)
+	disc.mesh = plane
+	disc.material_override = mat
+	disc.position = Vector3(0.0, VrmLoader.STAGE_FLOOR_Y - 0.004, 0.10)
+	add_child(disc)
+
+
+func _setup_mobile_controls() -> void:
+	_mobile_mode_dock = PanelContainer.new()
+	_mobile_mode_dock.name = "MobileModeDock"
+	_mobile_dock_style = StageTheme.make_box(StageTheme.PILL_BG, 18, StageTheme.RIM_BASE, 1, 6, 5)
+	_mobile_dock_style.shadow_color = Color(0.0, 0.0, 0.0, 0.26)
+	_mobile_dock_style.shadow_size = 8
+	_mobile_dock_style.shadow_offset = Vector2(0, 3)
+	_mobile_mode_dock.add_theme_stylebox_override("panel", _mobile_dock_style)
+	_mobile_mode_dock.anchor_left = 0.5
+	_mobile_mode_dock.anchor_right = 0.5
+	_mobile_mode_dock.anchor_top = 1.0
+	_mobile_mode_dock.anchor_bottom = 1.0
+	_mobile_mode_dock.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	_mobile_mode_dock.grow_vertical = Control.GROW_DIRECTION_BEGIN
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	for entry in StageTheme.STAGE_MODES:
+		var mode := str(entry["mode"])
+		var btn := Button.new()
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.custom_minimum_size = Vector2(0, 48)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.pressed.connect(func() -> void: set_stage_mode(mode, true))
+
+		var stack := VBoxContainer.new()
+		stack.set_anchors_preset(Control.PRESET_FULL_RECT)
+		stack.alignment = BoxContainer.ALIGNMENT_CENTER
+		stack.add_theme_constant_override("separation", 2)
+		stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+		var icon := TextureRect.new()
+		icon.texture = StageTheme.load_icon(str(entry["icon"]))
+		icon.custom_minimum_size = Vector2(22, 22)
+		icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		stack.add_child(icon)
+
+		var lbl := Label.new()
+		lbl.text = str(MOBILE_MODE_LABELS.get(mode, entry["label"]))
+		lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lbl.add_theme_font_override("font", StageTheme.make_sans_font(500))
+		lbl.add_theme_font_size_override("font_size", 11)
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		stack.add_child(lbl)
+
+		btn.add_child(stack)
+		row.add_child(btn)
+		_mobile_mode_buttons[mode] = btn
+		_mobile_mode_labels[mode] = lbl
+
+	_mobile_mode_dock.add_child(row)
+	$HudLayer/RootControl.add_child(_mobile_mode_dock)
+	_counter_panel.custom_minimum_size.y = 38.0
+	_menu_button.custom_minimum_size = Vector2(38.0, 38.0)
+
+
+func _get_mobile_bottom_inset_px() -> float:
+	if not _is_mobile:
+		return 0.0
+	var win_size := Vector2(get_window().size)
+	var canvas := _get_canvas_size()
+	if win_size.y <= 0.0 or canvas.y <= 0.0:
+		return 0.0
+	var safe := DisplayServer.get_display_safe_area()
+	if not safe.has_area():
+		return 0.0
+	var bottom_phys := maxf(0.0, win_size.y - float(safe.end.y))
+	return clampf(bottom_phys * (canvas.y / win_size.y), 0.0, 96.0)
+
+
+func _get_bottom_reserve_px() -> float:
+	if not _is_mobile:
+		return HUD_BOTTOM_RESERVE_PX
+	return _get_mobile_bottom_inset_px() + MOBILE_DOCK_BOTTOM_GAP_PX + MOBILE_DOCK_HEIGHT_PX + 72.0
+
+
+func _layout_mobile_hud() -> void:
+	if not _is_mobile or _mobile_mode_dock == null:
+		return
+	var canvas := _get_canvas_size()
+	var inset := _get_mobile_bottom_inset_px()
+	var dock_w := clampf(canvas.x - 32.0, 280.0, 372.0)
+	var dock_bottom := -(inset + MOBILE_DOCK_BOTTOM_GAP_PX)
+	_mobile_mode_dock.offset_left = -dock_w * 0.5
+	_mobile_mode_dock.offset_right = dock_w * 0.5
+	_mobile_mode_dock.offset_top = dock_bottom - MOBILE_DOCK_HEIGHT_PX
+	_mobile_mode_dock.offset_bottom = dock_bottom
+
+	var hud_bottom := dock_bottom - MOBILE_DOCK_HEIGHT_PX - 10.0
+	_hud_bar.offset_top = hud_bottom - 38.0
+	_hud_bar.offset_bottom = hud_bottom
+
+	var toast_bottom := hud_bottom - 38.0 - 10.0
+	_toast_label.offset_left = -140.0
+	_toast_label.offset_right = 140.0
+	_toast_label.offset_top = toast_bottom - 28.0
+	_toast_label.offset_bottom = toast_bottom
+
+
+func _refresh_mobile_mode_dock(accent: Color) -> void:
+	if _mobile_mode_dock == null:
+		return
+	var rim := StageTheme.RIM_BASE.lerp(Color(accent.r, accent.g, accent.b, 0.44), 0.55)
+	_mobile_dock_style.border_color = rim
+	var active_mode := _animator.mode if _current_model != null else _store.stage_mode
+	for entry in StageTheme.STAGE_MODES:
+		var m := str(entry["mode"])
+		var active := m == active_mode
+		var btn := _mobile_mode_buttons[m] as Button
+		var lbl := _mobile_mode_labels[m] as Label
+		var bg := StageTheme.CARD_BG.lerp(accent, 0.24) if active else Color(0.0, 0.0, 0.0, 0.0)
+		var border := Color(accent.r, accent.g, accent.b, 0.80) if active else Color(0.0, 0.0, 0.0, 0.0)
+		btn.add_theme_stylebox_override("normal", StageTheme.make_box(bg, 12, border, 1 if active else 0, 4, 4))
+		btn.add_theme_stylebox_override("hover", StageTheme.make_box(bg, 12, border, 1 if active else 0, 4, 4))
+		btn.add_theme_stylebox_override("pressed", StageTheme.make_box(StageTheme.CARD_BG.lerp(accent, 0.16), 12, border, 1 if active else 0, 4, 4))
+		lbl.add_theme_color_override("font_color", StageTheme.TEXT_PRIMARY if active else StageTheme.TEXT_SECONDARY)
+
+
+func _sync_mobile_content_scale() -> void:
+	var win := get_window()
+	var target := MOBILE_LANDSCAPE_LOGICAL_SIZE if win.size.x > win.size.y else MOBILE_LOGICAL_SIZE
+	if win.content_scale_size != target:
+		win.content_scale_size = target
+
+
+func _on_mobile_viewport_resized() -> void:
+	if not _is_mobile:
+		return
+	_sync_mobile_content_scale()
+	_layout_mobile_hud()
+	if _owns_state:
+		_fit_camera()
+		if _stage_panel.visible:
+			_stage_panel.popup_mobile(_get_canvas_size())
+
+
+func _get_canvas_size() -> Vector2:
+	var vp_size := get_viewport().get_visible_rect().size
+	if vp_size.x > 0.0 and vp_size.y > 0.0:
+		return vp_size
+	return Vector2(get_window().size)
+
+
+func _set_touch_look(viewport_pos: Vector2) -> void:
+	var head_world := _animator.get_head_world_position()
+	if _camera.is_position_behind(head_world):
+		_touch_look_target = Vector2.ZERO
+		return
+	var canvas := _get_canvas_size()
+	var head_vp := _camera.unproject_position(head_world)
+	var delta := viewport_pos - head_vp
+	var range_x := maxf(140.0, canvas.x * 0.45)
+	var range_y := maxf(160.0, canvas.y * 0.30)
+	var model_fwd := Vector2(_model_root.global_basis.z.x, _model_root.global_basis.z.z)
+	var cam_dir := Vector2(_camera.global_basis.z.x, _camera.global_basis.z.z)
+	var facing := 1.0
+	if model_fwd.length_squared() > 0.0001 and cam_dir.length_squared() > 0.0001:
+		facing = model_fwd.normalized().dot(cam_dir.normalized())
+	_touch_look_target = Vector2((delta.x / range_x) * facing, delta.y / range_y)
+	_touch_look_remaining = MOBILE_TOUCH_LOOK_HOLD_SEC
 
 
 func _setup_hud_theme() -> void:
@@ -366,6 +743,7 @@ func _setup_hud_theme() -> void:
 
 
 func _setup_stage_panel() -> void:
+	_stage_panel.set_mobile_mode(_is_mobile)
 	_stage_panel.popup_hide.connect(func() -> void:
 		_panel_hidden_msec = Time.get_ticks_msec()
 		_hud_idle_sec = 0.0
@@ -436,6 +814,12 @@ func _setup_stage_panel() -> void:
 
 func _apply_runtime_preferences() -> void:
 	Engine.max_fps = _store.target_fps
+	if _is_mobile:
+		if not _store.show_effects:
+			_vfx_layer.clear_all()
+		_hud_bar.visible = true
+		_hud_bar.modulate.a = 1.0
+		return
 	var win := get_window()
 	win.always_on_top = _store.always_on_top
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_ALWAYS_ON_TOP, _store.always_on_top, win.get_window_id())
@@ -466,10 +850,11 @@ func _apply_accent_colors(accent: Color) -> void:
 		_jewel_style.bg_color = StageTheme.STATUS_ERROR
 	else:
 		_jewel_style.bg_color = StageTheme.STATUS_STARTING
+	_refresh_mobile_mode_dock(accent)
 
 
 func _update_hud_auto_hide(delta: float) -> void:
-	if not _store.auto_hide_counter:
+	if _is_mobile or not _store.auto_hide_counter:
 		return
 	var reveal := _stage_panel.visible or _dragging
 	if not reveal:
@@ -518,6 +903,10 @@ func _on_menu_button_pressed() -> void:
 		_stage_panel.hide()
 		return
 	if Time.get_ticks_msec() - _panel_hidden_msec < MENU_REOPEN_GUARD_MSEC:
+		return
+	if _is_mobile:
+		_sync_stage_panel()
+		_stage_panel.popup_mobile(_get_canvas_size())
 		return
 	var vp_size := get_viewport().get_visible_rect().size
 	var win := get_window()
@@ -613,7 +1002,8 @@ func set_stage_mode(mode: String, persist: bool = true) -> void:
 	_current_view_angle = _clamp_view_angle(target, _store.get_view_angle(_current_model_key, target))
 	_fit_camera()
 	if persist:
-		_store.set_window_position(get_window().position)
+		if not _is_mobile:
+			_store.set_window_position(get_window().position)
 		_store.set_stage_mode(target)
 	_refresh_counter_ui()
 	_queue_hit_region()
@@ -718,7 +1108,8 @@ func _set_zoom(value: float, immediate: bool = false) -> void:
 	_store.set_model_scale(value)
 	_layout_window(_animator.mode, true)
 	_fit_camera()
-	_store.set_window_position(get_window().position)
+	if not _is_mobile:
+		_store.set_window_position(get_window().position)
 	if immediate:
 		_store.flush()
 	if _stage_panel.visible:
@@ -727,6 +1118,8 @@ func _set_zoom(value: float, immediate: bool = false) -> void:
 
 
 func _layout_window(mode: String, preserve_bottom: bool) -> void:
+	if _is_mobile:
+		return
 	var base_size := WIDE_WINDOW_SIZE if (mode == "keyboard" or mode == "drums") else COMPACT_WINDOW_SIZE
 	var win := get_window()
 	var old_rect := Rect2i(win.position, win.size)
@@ -822,12 +1215,12 @@ func _fit_camera() -> void:
 	var light_yaw := Basis(Vector3.UP, deg_to_rad(_current_view_angle.x))
 	_key_light.basis = light_yaw * _key_light_home_basis
 	_fill_light.basis = light_yaw * _fill_light_home_basis
-	var canvas := Vector2(get_window().size)
+	var canvas := _get_canvas_size()
 	if canvas.x <= 0.0 or canvas.y <= 0.0:
 		return
 	var frustum := tan(deg_to_rad(_camera.fov * 0.5))
 	var half_view := canvas * 0.5
-	var stage_bottom := maxf(half_view.y + 16.0, canvas.y - HUD_BOTTOM_RESERVE_PX)
+	var stage_bottom := maxf(half_view.y + 16.0, canvas.y - _get_bottom_reserve_px())
 	var limits := Vector3(
 		frustum * maxf(16.0, half_view.x - FRAME_MARGIN_PX) / half_view.y,
 		frustum * maxf(16.0, half_view.y - FRAME_MARGIN_PX) / half_view.y,
@@ -840,6 +1233,11 @@ func _fit_camera() -> void:
 		var prop_space := _camera.global_transform.affine_inverse() * _pet_stage.global_transform
 		retreat = maxf(retreat, _frame_retreat(floor_info["aabb"] as AABB, prop_space, limits))
 	_camera.position += _camera.basis.z * retreat
+	if _is_mobile:
+		var offset := _camera.position - focus
+		var dist := maxf(MOBILE_MIN_CAMERA_DIST, offset.length() / clampf(_store.model_scale, ClickStore.MIN_SCALE, ClickStore.MAX_SCALE))
+		if offset.length_squared() > 0.0001:
+			_camera.position = focus + offset.normalized() * dist
 
 
 static func _frame_retreat(bounds: AABB, to_camera: Transform3D, limits: Vector3) -> float:
@@ -853,6 +1251,8 @@ static func _frame_retreat(bounds: AABB, to_camera: Transform3D, limits: Vector3
 
 
 func _compute_look_target() -> Vector2:
+	if _is_mobile:
+		return _touch_look_target if _touch_look_remaining > 0.0 else Vector2.ZERO
 	var vp_size := get_viewport().get_visible_rect().size
 	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
 		return Vector2.ZERO
@@ -903,7 +1303,7 @@ func _on_global_click(button_code: String) -> void:
 	if _current_model != null and _current_model.has_method("on_click_tap"):
 		_current_model.call("on_click_tap")
 	if _store.show_effects:
-		var canvas := Vector2(get_window().size)
+		var canvas := _get_canvas_size()
 		var anchor := _compute_vfx_anchor(canvas)
 		_vfx_layer.spawn_click(anchor, canvas, _animator.mode, _current_tier_index)
 		if leveled_up:
@@ -951,6 +1351,7 @@ func _refresh_counter_ui() -> void:
 	_progress_fill.anchor_right = seg_progress
 	_progress_fill.visible = seg_progress > 0.001
 	_refresh_counter_tooltip()
+	_refresh_mobile_mode_dock(_display_accent)
 	if _stage_panel.visible:
 		_sync_stage_panel()
 
@@ -990,7 +1391,7 @@ func _show_toast(message: String, duration: float = 2.5, accent: Color = StageTh
 
 
 func _queue_hit_region() -> void:
-	if _quiet or _hit_region_pending or not is_inside_tree() or DisplayServer.get_name() == "headless":
+	if _is_mobile or _quiet or _hit_region_pending or not is_inside_tree() or DisplayServer.get_name() == "headless":
 		return
 	_hit_region_pending = true
 	_hit_region_remaining = HIT_REGION_INTERVAL

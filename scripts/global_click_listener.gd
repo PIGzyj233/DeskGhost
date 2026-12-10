@@ -25,6 +25,10 @@ var _pending_show := false
 
 
 func start() -> void:
+	if OS.has_feature("android") or OS.has_feature("ios"):
+		instance_decided.emit(true)
+		_emit_status(true, "")
+		return
 	if not OS.has_feature("windows"):
 		instance_decided.emit(true)
 		_emit_status(false, "全局点击统计仅支持 Windows")

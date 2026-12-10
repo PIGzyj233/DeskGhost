@@ -101,7 +101,16 @@ var _fps_buttons: Dictionary = {} # int -> Button
 var _toggle_pairs: Dictionary = {} # key -> {"off": Button, "on": Button}
 
 var _reset_angle_btn: Button = null
+var _load_vrm_btn: Button = null
+var _open_data_dir_btn: Button = null
 var _quiet_btn: Button = null
+var _footer_buttons: Array[Button] = []
+var _stat_card: PanelContainer = null
+var _settings_heading_label: Label = null
+var _scale_label: Label = null
+var _toggles_grid: GridContainer = null
+var _toggle_strips: Dictionary = {} # key -> PanelContainer
+var _mobile_mode := false
 var _syncing := false
 var _last_accent := StageTheme.RIM_BASE
 
@@ -114,6 +123,40 @@ func _ready() -> void:
 	wrap_controls = true
 	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	_build_ui()
+
+
+func set_mobile_mode(enabled: bool) -> void:
+	_mobile_mode = enabled
+	if _card == null:
+		return
+	_settings_heading_label.text = "画面设置" if enabled else "桌宠设置"
+	_scale_label.text = "角色缩放" if enabled else "组件尺寸"
+	_toggles_grid.columns = 1 if enabled else 2
+	for key in ["always_on_top", "drag_enabled", "count_all_buttons", "snap_to_bottom", "auto_hide_counter", "auto_start"]:
+		if _toggle_strips.has(key):
+			(_toggle_strips[key] as Control).visible = not enabled
+	_load_vrm_btn.visible = not enabled
+	_open_data_dir_btn.visible = not enabled
+	_stat_card.custom_minimum_size = Vector2(94, 92) if enabled else Vector2(104, 98)
+	var frame_px := 40 if enabled else 46
+	var icon_px := 30 if enabled else 36
+	for i in range(_tier_frames.size()):
+		_tier_frames[i].custom_minimum_size = Vector2(frame_px, frame_px)
+		_tier_icons[i].custom_minimum_size = Vector2(icon_px, icon_px)
+	for btn in _footer_buttons:
+		btn.custom_minimum_size.y = 32.0 if enabled else 0.0
+
+
+func popup_mobile(viewport_size: Vector2) -> void:
+	var max_w := maxf(280.0, viewport_size.x - 24.0)
+	_card.custom_minimum_size.x = minf(max_w, PANEL_WIDTH)
+	reset_size()
+	var panel_size := Vector2i(
+		mini(size.x, roundi(max_w)),
+		mini(size.y, maxi(200, roundi(viewport_size.y - 24.0)))
+	)
+	var origin := Vector2i(((viewport_size - Vector2(panel_size)) * 0.5).round()).maxi(12)
+	popup(Rect2i(origin, panel_size))
 
 
 func popup_near(anchor_rect: Rect2i) -> void:
@@ -164,7 +207,7 @@ func sync_state(state: Dictionary) -> void:
 	var hook_state := str(state.get("hook_state", "starting"))
 	if hook_state == "ready":
 		_status_dot_style.bg_color = StageTheme.STATUS_READY
-		_status_label.text = "监听中"
+		_status_label.text = "触控互动" if _mobile_mode else "监听中"
 		_status_label.add_theme_color_override("font_color", StageTheme.TEXT_SECONDARY)
 	elif hook_state == "error":
 		_status_dot_style.bg_color = StageTheme.STATUS_ERROR
@@ -293,7 +336,9 @@ func _build_ui() -> void:
 	body.add_child(_build_progress_section())
 	body.add_child(_build_section_header("演出模式"))
 	body.add_child(_build_mode_row())
-	body.add_child(_build_section_header("桌宠设置"))
+	var settings_header := _build_section_header("桌宠设置")
+	_settings_heading_label = settings_header.get_child(0) as Label
+	body.add_child(settings_header)
 	body.add_child(_build_settings_section())
 	body.add_child(_build_footer())
 
@@ -443,10 +488,10 @@ func _build_progress_section() -> HBoxContainer:
 	row.add_theme_constant_override("separation", 10)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 
-	var stat_card := PanelContainer.new()
-	stat_card.custom_minimum_size = Vector2(104, 98)
+	_stat_card = PanelContainer.new()
+	_stat_card.custom_minimum_size = Vector2(104, 98)
 	_stat_card_style = StageTheme.make_box(StageTheme.CARD_BG, 14, StageTheme.RIM_BASE, 1, 8, 8)
-	stat_card.add_theme_stylebox_override("panel", _stat_card_style)
+	_stat_card.add_theme_stylebox_override("panel", _stat_card_style)
 
 	var stat_col := VBoxContainer.new()
 	stat_col.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -486,8 +531,8 @@ func _build_progress_section() -> HBoxContainer:
 	_stat_tier_pill.add_theme_stylebox_override("normal", _stat_tier_style)
 	stat_col.add_child(_stat_tier_pill)
 
-	stat_card.add_child(stat_col)
-	row.add_child(stat_card)
+	_stat_card.add_child(stat_col)
+	row.add_child(_stat_card)
 
 	var track_col := VBoxContainer.new()
 	track_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -608,7 +653,8 @@ func _build_settings_section() -> VBoxContainer:
 	var scale_strip := _make_setting_strip()
 	var scale_row := HBoxContainer.new()
 	scale_row.add_theme_constant_override("separation", 12)
-	scale_row.add_child(_make_setting_label("组件尺寸"))
+	_scale_label = _make_setting_label("组件尺寸")
+	scale_row.add_child(_scale_label)
 
 	_scale_slider = HSlider.new()
 	_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -679,17 +725,17 @@ func _build_settings_section() -> VBoxContainer:
 	col.add_child(fps_strip)
 
 	# Rows 3-5: 2x3 binary switches
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 7)
-	grid.add_child(_build_toggle_strip("always_on_top", "窗口置顶", always_on_top_toggled))
-	grid.add_child(_build_toggle_strip("drag_enabled", "允许拖动", drag_enabled_toggled))
-	grid.add_child(_build_toggle_strip("show_effects", "飘字特效", show_effects_toggled))
-	grid.add_child(_build_toggle_strip("count_all_buttons", "统计全鼠标键", count_all_buttons_toggled))
-	grid.add_child(_build_toggle_strip("snap_to_bottom", "吸附底边", snap_to_bottom_toggled))
-	grid.add_child(_build_toggle_strip("auto_hide_counter", "自动隐藏计数", auto_hide_counter_toggled))
-	col.add_child(grid)
+	_toggles_grid = GridContainer.new()
+	_toggles_grid.columns = 2
+	_toggles_grid.add_theme_constant_override("h_separation", 8)
+	_toggles_grid.add_theme_constant_override("v_separation", 7)
+	_toggles_grid.add_child(_build_toggle_strip("always_on_top", "窗口置顶", always_on_top_toggled))
+	_toggles_grid.add_child(_build_toggle_strip("drag_enabled", "允许拖动", drag_enabled_toggled))
+	_toggles_grid.add_child(_build_toggle_strip("show_effects", "飘字特效", show_effects_toggled))
+	_toggles_grid.add_child(_build_toggle_strip("count_all_buttons", "统计全鼠标键", count_all_buttons_toggled))
+	_toggles_grid.add_child(_build_toggle_strip("snap_to_bottom", "吸附底边", snap_to_bottom_toggled))
+	_toggles_grid.add_child(_build_toggle_strip("auto_hide_counter", "自动隐藏计数", auto_hide_counter_toggled))
+	col.add_child(_toggles_grid)
 	if OS.has_feature("windows"):
 		col.add_child(_build_toggle_strip("auto_start", "开机自启动", auto_start_toggled))
 	return col
@@ -720,6 +766,7 @@ func _build_toggle_strip(key: String, label_text: String, target_signal: Signal)
 	row.add_child(track)
 	strip.add_child(row)
 	_toggle_pairs[key] = {"off": off_btn, "on": on_btn}
+	_toggle_strips[key] = strip
 	return strip
 
 
@@ -736,20 +783,21 @@ func _build_footer() -> VBoxContainer:
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	row.add_theme_constant_override("separation", 4)
 
-	row.add_child(_make_footer_button("更换 .vrm", func() -> void:
+	_load_vrm_btn = _make_footer_button("更换 .vrm", func() -> void:
 		hide()
 		load_vrm_requested.emit()
-	))
+	)
 	_reset_angle_btn = _make_footer_button("重置角度", func() -> void: reset_view_angle_requested.emit())
-	row.add_child(_reset_angle_btn)
-	row.add_child(_make_footer_button("归零今日", func() -> void: reset_today_requested.emit()))
+	var reset_today_btn := _make_footer_button("归零今日", func() -> void: reset_today_requested.emit())
 	_quiet_btn = _make_footer_button("安静模式", func() -> void:
 		hide()
 		toggle_quiet_requested.emit()
 	)
-	row.add_child(_quiet_btn)
-	row.add_child(_make_footer_button("数据目录", func() -> void: open_data_dir_requested.emit()))
-	row.add_child(_make_footer_button("退出", func() -> void: quit_requested.emit(), true))
+	_open_data_dir_btn = _make_footer_button("数据目录", func() -> void: open_data_dir_requested.emit())
+	var quit_btn := _make_footer_button("退出", func() -> void: quit_requested.emit(), true)
+	_footer_buttons = [_load_vrm_btn, _reset_angle_btn, reset_today_btn, _quiet_btn, _open_data_dir_btn, quit_btn]
+	for btn in _footer_buttons:
+		row.add_child(btn)
 
 	wrap.add_child(row)
 	return wrap

@@ -8,18 +8,30 @@ const VRM_CONSTANTS := preload("res://addons/vrm/vrm_constants.gd")
 const IMPORT_FLAGS := 8 | 16
 const TARGET_MODEL_HEIGHT := 1.38
 const STAGE_FLOOR_Y := 0.16
+const BUNDLED_DEFAULT_VRM := "res://models/00_ghost_pet.vrm"
+const ANDROID_BUNDLED_VRM := "res://android_models/00_ghost_pet.vrm.bytes"
+
+
+static func _append_gltf(gltf: GLTFDocument, path: String, state: GLTFState) -> int:
+	if path.begins_with("res://") or path.begins_with("user://"):
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if bytes.is_empty():
+			var open_err := FileAccess.get_open_error()
+			return open_err if open_err != OK else ERR_FILE_CANT_OPEN
+		return gltf.append_from_buffer(bytes, path.get_base_dir(), state, IMPORT_FLAGS)
+	return gltf.append_from_file(path, state, IMPORT_FLAGS)
 
 
 static func load_vrm(raw_path: String) -> Dictionary:
 	var path := raw_path.strip_edges()
 	if path.is_empty():
 		return {"node": null, "error": "模型路径为空"}
-	if path.get_extension().to_lower() != "vrm":
+	var logical_path := path.trim_suffix(".bytes") if path.ends_with(".vrm.bytes") else path
+	if logical_path.get_extension().to_lower() != "vrm":
 		return {"node": null, "error": "仅支持 .vrm 格式模型"}
 
-	var abs_path := ProjectSettings.globalize_path(path) if path.begins_with("res://") or path.begins_with("user://") else path
-	if not FileAccess.file_exists(abs_path):
-		return {"node": null, "error": "找不到模型文件: " + abs_path.get_file()}
+	if not FileAccess.file_exists(path):
+		return {"node": null, "error": "找不到模型文件: " + logical_path.get_file()}
 
 	var gltf := GLTFDocument.new()
 	var vrm_ext: GLTFDocumentExtension = VRM_EXTENSION_SCRIPT.new()
@@ -29,7 +41,7 @@ static func load_vrm(raw_path: String) -> Dictionary:
 	state.set_additional_data(&"vrm/head_hiding_method", VRM_CONSTANTS.HeadHidingSetting.IgnoreHeadHiding)
 	state.handle_binary_image = GLTFState.HANDLE_BINARY_EMBED_AS_UNCOMPRESSED
 
-	var err := gltf.append_from_file(abs_path, state, IMPORT_FLAGS)
+	var err := _append_gltf(gltf, path, state)
 	if err != OK:
 		gltf.unregister_gltf_document_extension(vrm_ext)
 		return {"node": null, "error": "解析 VRM 失败 (错误码 %d)" % err}
@@ -46,7 +58,7 @@ static func load_vrm(raw_path: String) -> Dictionary:
 	wrapper.name = "VrmModelWrapper"
 	var avatar := generated as Node3D
 	wrapper.add_child(avatar)
-	wrapper.set_meta(&"is_xiaoyun", abs_path.get_file().to_lower() == "00_ghost_pet.vrm")
+	wrapper.set_meta(&"is_xiaoyun", logical_path.get_file().to_lower() == "00_ghost_pet.vrm")
 
 	soften_pbr_materials(avatar)
 	_fit_to_stage(wrapper, avatar)
@@ -54,15 +66,15 @@ static func load_vrm(raw_path: String) -> Dictionary:
 
 
 static func load_glb_prop(file_name: String) -> Dictionary:
-	var abs_path := resolve_bundled_prop(file_name)
-	if abs_path.is_empty():
+	var prop_path := resolve_bundled_prop(file_name)
+	if prop_path.is_empty():
 		return {"node": null, "error": "找不到道具文件: " + file_name}
 
 	var gltf := GLTFDocument.new()
 	var state := GLTFState.new()
 	state.handle_binary_image = GLTFState.HANDLE_BINARY_EMBED_AS_UNCOMPRESSED
 
-	var err := gltf.append_from_file(abs_path, state, IMPORT_FLAGS)
+	var err := _append_gltf(gltf, prop_path, state)
 	if err != OK:
 		return {"node": null, "error": "解析道具失败: %s (错误码 %d)" % [file_name, err]}
 
@@ -76,14 +88,17 @@ static func load_glb_prop(file_name: String) -> Dictionary:
 
 
 static func resolve_bundled_prop(file_name: String) -> String:
-	var dirs := PackedStringArray([
-		OS.get_executable_path().get_base_dir().path_join("models/props"),
-		ProjectSettings.globalize_path("res://models/props"),
-	])
+	var dirs := PackedStringArray()
+	if not OS.has_feature("android") and not OS.has_feature("ios"):
+		dirs.append(OS.get_executable_path().get_base_dir().path_join("models/props"))
+	dirs.append("res://models/props")
 	for dir_path in dirs:
 		var candidate := dir_path.path_join(file_name)
 		if FileAccess.file_exists(candidate):
 			return candidate
+	var android_candidate := "res://android_models/props/" + file_name + ".bytes"
+	if FileAccess.file_exists(android_candidate):
+		return android_candidate
 	return ""
 
 
@@ -173,10 +188,10 @@ static func refresh_skeleton_pose(root: Node) -> void:
 
 
 static func find_first_bundled_vrm() -> String:
-	var dirs := PackedStringArray([
-		OS.get_executable_path().get_base_dir().path_join("models"),
-		ProjectSettings.globalize_path("res://models"),
-	])
+	var dirs := PackedStringArray()
+	if not OS.has_feature("android") and not OS.has_feature("ios"):
+		dirs.append(OS.get_executable_path().get_base_dir().path_join("models"))
+	dirs.append("res://models")
 	for dir_path in dirs:
 		var dir := DirAccess.open(dir_path)
 		if dir == null:
@@ -186,6 +201,10 @@ static func find_first_bundled_vrm() -> String:
 		for file_name in files:
 			if file_name.get_extension().to_lower() == "vrm":
 				return dir_path.path_join(file_name)
+	if FileAccess.file_exists(BUNDLED_DEFAULT_VRM):
+		return BUNDLED_DEFAULT_VRM
+	if FileAccess.file_exists(ANDROID_BUNDLED_VRM):
+		return ANDROID_BUNDLED_VRM
 	return ""
 
 

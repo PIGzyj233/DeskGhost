@@ -154,11 +154,13 @@ static func make_serif_font(weight: int = 500) -> Font:
 		BUNDLED_SERIF_FONT_PATH,
 		PackedStringArray([
 			"Noto Serif SC",
+			"Noto Serif CJK SC",
 			"Source Han Serif SC",
 			"Georgia",
 			"STSong",
 			"SimSun",
 			"Microsoft YaHei UI",
+			"serif",
 		]),
 		weight,
 		make_sans_font(weight)
@@ -174,9 +176,11 @@ static func make_sans_font(weight: int = 400) -> Font:
 		BUNDLED_SANS_FONT_PATH,
 		PackedStringArray([
 			"Noto Sans SC",
+			"Noto Sans CJK SC",
 			"Source Han Sans SC",
 			"Microsoft YaHei UI",
 			"Segoe UI",
+			"sans-serif",
 		]),
 		weight
 	)
