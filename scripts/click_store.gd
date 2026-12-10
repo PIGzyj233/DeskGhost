@@ -18,6 +18,12 @@ var window_position: Vector2i = Vector2i(-1, -1)
 var model_scale: float = 1.0
 var stage_mode: String = "idle"
 var view_angles: Dictionary = {}
+var target_fps: int = 60
+var always_on_top: bool = true
+var drag_enabled: bool = true
+var snap_to_bottom: bool = false
+var show_effects: bool = true
+var auto_hide_counter: bool = false
 
 var _dirty: bool = false
 var _dirty_since_msec: int = 0
@@ -48,6 +54,12 @@ func load_state() -> void:
 	model_scale = clampf(float(data.get("model_scale", 1.0)), MIN_SCALE, MAX_SCALE)
 	var raw_mode := str(data.get("stage_mode", "idle"))
 	stage_mode = raw_mode if VALID_STAGE_MODES.has(raw_mode) else "idle"
+	target_fps = StageTheme.sanitize_fps(int(data.get("target_fps", 60)))
+	always_on_top = bool(data.get("always_on_top", true))
+	drag_enabled = bool(data.get("drag_enabled", true))
+	snap_to_bottom = bool(data.get("snap_to_bottom", false))
+	show_effects = bool(data.get("show_effects", true))
+	auto_hide_counter = bool(data.get("auto_hide_counter", false))
 
 	daily.clear()
 	var raw_daily: Variant = data.get("daily", {})
@@ -172,6 +184,49 @@ func set_stage_mode(mode: String) -> void:
 		flush()
 
 
+func set_target_fps(fps: int) -> void:
+	var sanitized := StageTheme.sanitize_fps(fps)
+	if target_fps != sanitized:
+		target_fps = sanitized
+		mark_dirty()
+		flush()
+
+
+func set_always_on_top(enabled: bool) -> void:
+	if always_on_top != enabled:
+		always_on_top = enabled
+		mark_dirty()
+		flush()
+
+
+func set_drag_enabled(enabled: bool) -> void:
+	if drag_enabled != enabled:
+		drag_enabled = enabled
+		mark_dirty()
+		flush()
+
+
+func set_snap_to_bottom(enabled: bool) -> void:
+	if snap_to_bottom != enabled:
+		snap_to_bottom = enabled
+		mark_dirty()
+		flush()
+
+
+func set_show_effects(enabled: bool) -> void:
+	if show_effects != enabled:
+		show_effects = enabled
+		mark_dirty()
+		flush()
+
+
+func set_auto_hide_counter(enabled: bool) -> void:
+	if auto_hide_counter != enabled:
+		auto_hide_counter = enabled
+		mark_dirty()
+		flush()
+
+
 func get_view_angle(model_key: String, mode: String) -> Vector2:
 	if not VALID_STAGE_MODES.has(mode):
 		return Vector2.ZERO
@@ -252,6 +307,12 @@ func flush() -> void:
 		"model_scale": snappedf(model_scale, 0.01),
 		"stage_mode": stage_mode,
 		"view_angles": serialized_angles,
+		"target_fps": target_fps,
+		"always_on_top": always_on_top,
+		"drag_enabled": drag_enabled,
+		"snap_to_bottom": snap_to_bottom,
+		"show_effects": show_effects,
+		"auto_hide_counter": auto_hide_counter,
 	}
 	var tmp_path := STATE_PATH + ".tmp"
 	var file := FileAccess.open(tmp_path, FileAccess.WRITE)

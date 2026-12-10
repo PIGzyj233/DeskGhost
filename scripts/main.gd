@@ -2,33 +2,12 @@ extends Node3D
 
 const WindowHitRegion := preload("res://scripts/window_hit_region.gd")
 
-enum MenuId {
-	LOAD_VRM = 1,
-	TOGGLE_ALL_BUTTONS = 2,
-	RESET_SCALE = 3,
-	RESET_TODAY = 4,
-	OPEN_DATA_DIR = 5,
-	QUIT = 6,
-	TOGGLE_QUIET = 7,
-	RESET_VIEW_ANGLE = 8,
-	MODE_IDLE = 10,
-	MODE_SING = 11,
-	MODE_KEYBOARD = 12,
-	MODE_DRUMS = 13,
-}
-
-const STAGE_MENU_ITEMS := [
-	{"id": MenuId.MODE_IDLE, "mode": "idle", "label": "待机"},
-	{"id": MenuId.MODE_SING, "mode": "sing", "label": "手持唱歌"},
-	{"id": MenuId.MODE_KEYBOARD, "mode": "keyboard", "label": "弹电子琴"},
-	{"id": MenuId.MODE_DRUMS, "mode": "drums", "label": "打架子鼓"},
-]
-
 const COMPACT_WINDOW_SIZE := Vector2i(360, 440)
 const WIDE_WINDOW_SIZE := Vector2i(480, 440)
 const LOOK_RANGE_X_PX := 420.0
 const LOOK_RANGE_Y_PX := 320.0
 const SCREEN_MARGIN_PX := 24
+const SNAP_BOTTOM_THRESHOLD_PX := 28
 const FRAME_MARGIN_PX := 16.0
 const STAGE_BOTTOM_PX := 360.0
 const HIT_REGION_INTERVAL := 1.0 / 20.0
@@ -38,6 +17,9 @@ const ORBIT_DRAG_THRESHOLD_PX := 6.0
 const ORBIT_SENSITIVITY_DEG_PER_PX := 0.55
 const MIN_ELEVATION_DEG := -45.0
 const MAX_ELEVATION_DEG := 75.0
+const HUD_AUTO_HIDE_DELAY_SEC := 4.0
+const HUD_FADE_SPEED := 3.8
+const MENU_REOPEN_GUARD_MSEC := 180
 
 @onready var _camera: Camera3D = $Camera3D
 @onready var _camera_home: Transform3D = _camera.transform
@@ -49,12 +31,17 @@ const MAX_ELEVATION_DEG := 75.0
 @onready var _model_root: Node3D = $PetPivot/ModelRoot
 @onready var _click_listener: GlobalClickListener = $ClickListener
 @onready var _hud_layer: CanvasLayer = $HudLayer
-@onready var _counter_panel: PanelContainer = $HudLayer/RootControl/CounterPanel
-@onready var _status_dot: Panel = $HudLayer/RootControl/CounterPanel/Row/StatusDot
-@onready var _today_value: Label = $HudLayer/RootControl/CounterPanel/Row/TodayBox/TodayValue
-@onready var _total_value: Label = $HudLayer/RootControl/CounterPanel/Row/TotalBox/TotalValue
+@onready var _vfx_layer: ClickVfxLayer = $HudLayer/RootControl/VfxLayer
+@onready var _hud_bar: HBoxContainer = $HudLayer/RootControl/HudBar
+@onready var _counter_panel: PanelContainer = $HudLayer/RootControl/HudBar/CounterPanel
+@onready var _tier_icon: TextureRect = $HudLayer/RootControl/HudBar/CounterPanel/Stack/ContentMargin/Row/TierIcon
+@onready var _status_jewel: Panel = $HudLayer/RootControl/HudBar/CounterPanel/Stack/ContentMargin/Row/StatusJewel
+@onready var _metric_label: Label = $HudLayer/RootControl/HudBar/CounterPanel/Stack/ContentMargin/Row/MetricLabel
+@onready var _progress_track: Panel = $HudLayer/RootControl/HudBar/CounterPanel/Stack/ProgressMargin/ProgressTrack
+@onready var _progress_fill: Panel = $HudLayer/RootControl/HudBar/CounterPanel/Stack/ProgressMargin/ProgressTrack/ProgressFill
+@onready var _menu_button: Button = $HudLayer/RootControl/HudBar/MenuButton
 @onready var _toast_label: Label = $HudLayer/RootControl/ToastLabel
-@onready var _context_menu: PopupMenu = $ContextMenu
+@onready var _stage_panel: StagePanel = $StagePanel
 @onready var _file_dialog: FileDialog = $VrmFileDialog
 
 var _store := ClickStore.new()
@@ -62,7 +49,12 @@ var _animator := PetAnimator.new()
 var _pet_stage: PetStage = null
 var _current_model: Node3D = null
 var _model_bounds := AABB(Vector3(-0.4, 0.12, -0.4), Vector3(0.8, 1.4, 0.8))
-var _dot_style := StyleBoxFlat.new()
+var _pill_style: StyleBoxFlat = null
+var _jewel_style: StyleBoxFlat = null
+var _progress_fill_style: StyleBoxFlat = null
+var _menu_btn_normal: StyleBoxFlat = null
+var _menu_btn_hover: StyleBoxFlat = null
+var _toast_style: StyleBoxFlat = null
 var _tray_icon: StatusIndicator = null
 var _hit_region := WindowHitRegion.new()
 var _hit_region_remaining := 0.0
@@ -70,19 +62,26 @@ var _hit_region_pending := false
 var _owns_state := false
 var _quiet := false
 
-var _dragging: bool = false
+var _dragging := false
 var _drag_offset := Vector2i.ZERO
-var _right_pressed: bool = false
-var _orbiting: bool = false
+var _right_pressed := false
+var _orbiting := false
 var _right_press_mouse := Vector2i.ZERO
 var _orbit_last_mouse := Vector2i.ZERO
 var _current_model_key: String = ClickStore.DEFAULT_MODEL_KEY
 var _current_view_angle := Vector2.ZERO
-var _idle_time: float = 0.0
-var _counter_pulse: float = 0.0
-var _toast_remaining: float = 0.0
-var _last_date_key: String = ""
-var _date_check_accum: float = 0.0
+var _idle_time := 0.0
+var _counter_pulse := 0.0
+var _toast_remaining := 0.0
+var _last_date_key := ""
+var _date_check_accum := 0.0
+var _current_tier_index := 0
+var _display_accent: Color = StageTheme.TIERS[0]["accent"] as Color
+var _hook_state := "starting"
+var _hook_message := ""
+var _pill_hovered := false
+var _hud_idle_sec := 0.0
+var _panel_hidden_msec := -1000
 
 
 func _ready() -> void:
@@ -103,19 +102,23 @@ func _on_instance_decided(is_owner: bool) -> void:
 		get_tree().quit()
 		return
 	_owns_state = true
+	_setup_hud_theme()
 	_hud_layer.show()
-	_setup_status_dot()
 
 	_pet_stage = PetStage.new()
 	add_child(_pet_stage)
 
 	_store.load_state()
 	_last_date_key = ClickStore.today_key()
+	_current_tier_index = StageTheme.get_tier_index(_store.get_today_count())
+	_display_accent = StageTheme.get_tier_info(_current_tier_index)["accent"] as Color
 	_layout_window(_store.stage_mode, false)
-	_refresh_counter_labels()
-
-	_setup_context_menu()
+	_setup_stage_panel()
 	_setup_tray_icon()
+	_apply_runtime_preferences()
+	_refresh_counter_ui()
+	_apply_accent_colors(_display_accent)
+
 	_file_dialog.file_selected.connect(_on_vrm_file_selected)
 	get_window().files_dropped.connect(_on_files_dropped)
 	get_window().focus_exited.connect(_finish_pointer_actions)
@@ -145,9 +148,16 @@ func _process(delta: float) -> void:
 	if _pet_stage != null:
 		_pet_stage.update(delta)
 
-	var pulse_scale := 1.0 + sin(_counter_pulse * PI) * 0.14
-	_today_value.pivot_offset = _today_value.size * 0.5
-	_today_value.scale = Vector2(pulse_scale, pulse_scale)
+	var pulse_scale := 1.0 + sin(_counter_pulse * PI) * 0.10
+	_metric_label.pivot_offset = _metric_label.size * 0.5
+	_metric_label.scale = Vector2(pulse_scale, pulse_scale)
+
+	var target_accent := StageTheme.get_tier_info(_current_tier_index)["accent"] as Color
+	if not _display_accent.is_equal_approx(target_accent):
+		_display_accent = _display_accent.lerp(target_accent, clampf(delta * 5.0, 0.0, 1.0))
+		_apply_accent_colors(_display_accent)
+
+	_update_hud_auto_hide(delta)
 
 	if _dragging:
 		get_window().position = DisplayServer.mouse_get_position() - _drag_offset
@@ -177,7 +187,8 @@ func _process(delta: float) -> void:
 		var now_key := ClickStore.today_key()
 		if now_key != _last_date_key:
 			_last_date_key = now_key
-			_refresh_counter_labels()
+			_current_tier_index = StageTheme.get_tier_index(_store.get_today_count())
+			_refresh_counter_ui()
 
 	_hit_region_remaining -= delta
 	if _hit_region_remaining <= 0.0:
@@ -191,7 +202,7 @@ func _input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
-				if not _right_pressed:
+				if not _right_pressed and _store.drag_enabled and not _is_point_on_menu_button(mb.position):
 					_dragging = true
 					_drag_offset = DisplayServer.mouse_get_position() - get_window().position
 			else:
@@ -201,7 +212,7 @@ func _input(event: InputEvent) -> void:
 				if _dragging:
 					return
 				if _is_point_on_hud(mb.position):
-					_open_context_menu_at(DisplayServer.mouse_get_position())
+					_open_stage_panel_at(DisplayServer.mouse_get_position())
 				else:
 					_right_pressed = true
 					_orbiting = false
@@ -211,15 +222,20 @@ func _input(event: InputEvent) -> void:
 				var was_orbiting := _orbiting
 				_finish_orbit()
 				if not was_orbiting:
-					_open_context_menu_at(DisplayServer.mouse_get_position())
+					_open_stage_panel_at(DisplayServer.mouse_get_position())
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			_set_zoom(_store.model_scale + 0.08)
+			_set_zoom(_store.model_scale + 0.08, false)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			_set_zoom(_store.model_scale - 0.08)
+			_set_zoom(_store.model_scale - 0.08, false)
 
 
 func _is_point_on_hud(viewport_pos: Vector2) -> bool:
-	return _counter_panel.visible and _counter_panel.get_global_rect().has_point(viewport_pos)
+	return _hud_bar.visible and _hud_bar.modulate.a > 0.05 and _hud_bar.get_global_rect().has_point(viewport_pos)
+
+
+func _is_point_on_menu_button(viewport_pos: Vector2) -> bool:
+	return _hud_bar.visible and _menu_button.visible and _hud_bar.modulate.a > 0.05 \
+		and _menu_button.get_global_rect().has_point(viewport_pos)
 
 
 func _finish_pointer_actions() -> void:
@@ -247,6 +263,8 @@ func _finish_orbit() -> void:
 		if not _store.has_view_angle(_current_model_key, _animator.mode):
 			_current_view_angle = Vector2.ZERO
 			_fit_camera()
+		if _stage_panel.visible:
+			_sync_stage_panel()
 		_queue_hit_region()
 
 
@@ -283,40 +301,189 @@ func _configure_window() -> void:
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_ALWAYS_ON_TOP, true, wid)
 
 
-func _setup_status_dot() -> void:
-	_dot_style.bg_color = Color(0.95, 0.72, 0.25, 1.0)
-	_dot_style.set_corner_radius_all(4)
-	_status_dot.add_theme_stylebox_override("panel", _dot_style)
-	_counter_panel.tooltip_text = "正在启动全局点击监听… | 左键拖动 · 右键拖动旋转 · 滚轮缩放 · 右键轻点菜单"
+func _setup_hud_theme() -> void:
+	_pill_style = StageTheme.make_box(StageTheme.PILL_BG, 20, StageTheme.RIM_BASE, 1)
+	_pill_style.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
+	_pill_style.shadow_size = 5
+	_pill_style.shadow_offset = Vector2(0, 2)
+	_counter_panel.add_theme_stylebox_override("panel", _pill_style)
+	_counter_panel.mouse_entered.connect(func() -> void:
+		_pill_hovered = true
+		_pill_style.bg_color = StageTheme.PILL_BG_HOVER
+	)
+	_counter_panel.mouse_exited.connect(func() -> void:
+		_pill_hovered = false
+		_pill_style.bg_color = StageTheme.PILL_BG
+	)
+
+	_jewel_style = StageTheme.make_box(StageTheme.STATUS_STARTING, 3)
+	_status_jewel.add_theme_stylebox_override("panel", _jewel_style)
+
+	_metric_label.add_theme_font_override("font", StageTheme.make_serif_font(600))
+	_metric_label.add_theme_font_size_override("font_size", 15)
+	_metric_label.add_theme_color_override("font_color", StageTheme.TEXT_PRIMARY)
+	_metric_label.add_theme_constant_override("shadow_size", 3)
+	_metric_label.add_theme_constant_override("shadow_offset_y", 1)
+	_metric_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.35))
+
+	_progress_track.add_theme_stylebox_override("panel", StageTheme.make_box(Color(1.0, 1.0, 1.0, 0.14), 1))
+	_progress_fill_style = StageTheme.make_box(_display_accent, 1)
+	_progress_fill.add_theme_stylebox_override("panel", _progress_fill_style)
+
+	_menu_btn_normal = StageTheme.make_box(StageTheme.PILL_BG, 20, StageTheme.RIM_BASE, 1, 9, 9)
+	_menu_btn_normal.shadow_color = Color(0.0, 0.0, 0.0, 0.24)
+	_menu_btn_normal.shadow_size = 5
+	_menu_btn_normal.shadow_offset = Vector2(0, 2)
+	_menu_btn_hover = StageTheme.make_box(StageTheme.PILL_BG_HOVER, 20, StageTheme.RIM_BASE, 1, 9, 9)
+	_menu_btn_hover.shadow_color = Color(0.0, 0.0, 0.0, 0.28)
+	_menu_btn_hover.shadow_size = 6
+	_menu_btn_hover.shadow_offset = Vector2(0, 2)
+	var pressed_style := StageTheme.make_box(StageTheme.PILL_BG_PRESSED, 20, StageTheme.RIM_BASE, 1, 10, 10)
+	_menu_button.add_theme_stylebox_override("normal", _menu_btn_normal)
+	_menu_button.add_theme_stylebox_override("hover", _menu_btn_hover)
+	_menu_button.add_theme_stylebox_override("pressed", pressed_style)
+	_menu_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	var menu_tex := StageTheme.load_icon(StageTheme.MENU_ICON_PATH)
+	if menu_tex != null:
+		_menu_button.icon = menu_tex
+		_menu_button.text = ""
+	else:
+		_menu_button.text = "≡"
+		_menu_button.add_theme_font_size_override("font_size", 16)
+	_menu_button.pressed.connect(_on_menu_button_pressed)
+
+	_toast_style = StageTheme.make_box(StageTheme.TOAST_BG, 12, StageTheme.RIM_BASE, 1, 14, 5)
+	_toast_label.add_theme_font_override("font", StageTheme.make_sans_font(500))
+	_toast_label.add_theme_font_size_override("font_size", 12)
+	_toast_label.add_theme_color_override("font_color", StageTheme.TEXT_PRIMARY)
+	_toast_label.add_theme_stylebox_override("normal", _toast_style)
 
 
-func _setup_context_menu() -> void:
-	_context_menu.clear()
-	for entry in STAGE_MENU_ITEMS:
-		_context_menu.add_radio_check_item(str(entry["label"]), int(entry["id"]))
-	_update_stage_menu_checks()
-	_context_menu.add_separator()
-	_context_menu.add_item("加载 .vrm 模型…", MenuId.LOAD_VRM)
-	_context_menu.add_separator()
-	_context_menu.add_check_item("统计全部鼠标键（左/右/中）", MenuId.TOGGLE_ALL_BUTTONS)
-	var toggle_idx := _context_menu.get_item_index(MenuId.TOGGLE_ALL_BUTTONS)
-	_context_menu.set_item_checked(toggle_idx, _store.count_all_buttons)
-	_context_menu.add_item("重置缩放 (100%)", MenuId.RESET_SCALE)
-	_context_menu.add_item("重置当前角度", MenuId.RESET_VIEW_ANGLE)
-	_context_menu.add_item("归零今日计数", MenuId.RESET_TODAY)
-	_context_menu.add_separator()
-	if DisplayServer.has_feature(DisplayServer.FEATURE_STATUS_INDICATOR):
-		_context_menu.add_item("安静模式", MenuId.TOGGLE_QUIET)
-	_context_menu.add_item("打开数据目录", MenuId.OPEN_DATA_DIR)
-	_context_menu.add_item("退出", MenuId.QUIT)
-	_context_menu.id_pressed.connect(_on_menu_item_selected)
+func _setup_stage_panel() -> void:
+	_stage_panel.popup_hide.connect(func() -> void:
+		_panel_hidden_msec = Time.get_ticks_msec()
+		_hud_idle_sec = 0.0
+	)
+	_stage_panel.stage_mode_selected.connect(func(mode: String) -> void: set_stage_mode(mode, true))
+	_stage_panel.scale_changed.connect(func(val: float, immediate: bool) -> void: _set_zoom(val, immediate))
+	_stage_panel.fps_selected.connect(func(fps: int) -> void:
+		_store.set_target_fps(fps)
+		_apply_runtime_preferences()
+		_sync_stage_panel()
+	)
+	_stage_panel.always_on_top_toggled.connect(func(enabled: bool) -> void:
+		_store.set_always_on_top(enabled)
+		_apply_runtime_preferences()
+		_sync_stage_panel()
+	)
+	_stage_panel.drag_enabled_toggled.connect(func(enabled: bool) -> void:
+		_store.set_drag_enabled(enabled)
+		_apply_runtime_preferences()
+		_sync_stage_panel()
+	)
+	_stage_panel.show_effects_toggled.connect(func(enabled: bool) -> void:
+		_store.set_show_effects(enabled)
+		_apply_runtime_preferences()
+		_sync_stage_panel()
+	)
+	_stage_panel.count_all_buttons_toggled.connect(func(enabled: bool) -> void:
+		_store.set_count_all_buttons(enabled)
+		_sync_stage_panel()
+		_show_toast("统计范围：左 / 右 / 中键" if enabled else "统计范围：仅左键")
+	)
+	_stage_panel.snap_to_bottom_toggled.connect(func(enabled: bool) -> void:
+		_store.set_snap_to_bottom(enabled)
+		if enabled and not _quiet:
+			_layout_window(_animator.mode, true)
+			_store.set_window_position(get_window().position)
+			_queue_hit_region()
+		_sync_stage_panel()
+	)
+	_stage_panel.auto_hide_counter_toggled.connect(func(enabled: bool) -> void:
+		_store.set_auto_hide_counter(enabled)
+		_apply_runtime_preferences()
+		_sync_stage_panel()
+	)
+	_stage_panel.load_vrm_requested.connect(func() -> void: _file_dialog.popup_centered_ratio(0.6))
+	_stage_panel.reset_view_angle_requested.connect(_reset_current_view_angle)
+	_stage_panel.reset_today_requested.connect(func() -> void:
+		_store.reset_today()
+		_current_tier_index = 0
+		_refresh_counter_ui()
+		_show_toast("今日计数已归零")
+	)
+	_stage_panel.toggle_quiet_requested.connect(func() -> void: _set_quiet(not _quiet))
+	_stage_panel.open_data_dir_requested.connect(func() -> void: OS.shell_open(ProjectSettings.globalize_path("user://")))
+	_stage_panel.quit_requested.connect(func() -> void:
+		_shutdown()
+		get_tree().quit()
+	)
+
+
+func _apply_runtime_preferences() -> void:
+	Engine.max_fps = _store.target_fps
+	var win := get_window()
+	win.always_on_top = _store.always_on_top
+	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_ALWAYS_ON_TOP, _store.always_on_top, win.get_window_id())
+	if not _store.drag_enabled:
+		_finish_drag()
+	if not _store.show_effects:
+		_vfx_layer.clear_all()
+		_queue_hit_region()
+	if not _store.auto_hide_counter:
+		_hud_idle_sec = 0.0
+		_hud_bar.visible = true
+		_hud_bar.modulate.a = 1.0
+		_queue_hit_region()
+	else:
+		_hud_idle_sec = 0.0
+
+
+func _apply_accent_colors(accent: Color) -> void:
+	var rim := StageTheme.RIM_BASE.lerp(Color(accent.r, accent.g, accent.b, 0.44), 0.55)
+	_pill_style.border_color = rim
+	_pill_style.bg_color = StageTheme.PILL_BG_HOVER if _pill_hovered else StageTheme.PILL_BG
+	_menu_btn_normal.border_color = rim
+	_menu_btn_hover.border_color = Color(accent.r, accent.g, accent.b, 0.72)
+	_progress_fill_style.bg_color = accent
+	if _hook_state == "ready":
+		_jewel_style.bg_color = accent
+	elif _hook_state == "error":
+		_jewel_style.bg_color = StageTheme.STATUS_ERROR
+	else:
+		_jewel_style.bg_color = StageTheme.STATUS_STARTING
+
+
+func _update_hud_auto_hide(delta: float) -> void:
+	if not _store.auto_hide_counter:
+		return
+	var reveal := _stage_panel.visible or _dragging
+	if not reveal:
+		var vp_size := get_viewport().get_visible_rect().size
+		var win := get_window()
+		if vp_size.x > 0.0 and vp_size.y > 0.0:
+			var dpi_ratio := Vector2(win.size) / vp_size
+			var local_mouse := Vector2(DisplayServer.mouse_get_position() - win.position) / dpi_ratio
+			var hover_zone := Rect2(Vector2(20.0, 20.0), vp_size - Vector2(40.0, 12.0))
+			reveal = hover_zone.has_point(local_mouse)
+	if reveal:
+		_hud_idle_sec = 0.0
+	else:
+		_hud_idle_sec += delta
+	var target_alpha := 1.0 if _hud_idle_sec < HUD_AUTO_HIDE_DELAY_SEC else 0.0
+	var was_visible := _hud_bar.visible
+	var next_alpha := move_toward(_hud_bar.modulate.a, target_alpha, delta * HUD_FADE_SPEED)
+	_hud_bar.modulate.a = next_alpha
+	_hud_bar.visible = next_alpha > 0.005
+	if was_visible != _hud_bar.visible:
+		_queue_hit_region()
 
 
 func _setup_tray_icon() -> void:
 	if not DisplayServer.has_feature(DisplayServer.FEATURE_STATUS_INDICATOR):
 		return
 	_tray_icon = StatusIndicator.new()
-	_tray_icon.tooltip = "VRM 桌面宠物（点击计数）"
+	_tray_icon.tooltip = "DeskGhost · 小云演出台"
 	var icon_tex := load("res://icon.svg")
 	if icon_tex is Texture2D:
 		_tray_icon.icon = icon_tex as Texture2D
@@ -328,7 +495,56 @@ func _on_tray_pressed(button: int, screen_pos: Vector2i) -> void:
 	if _quiet and button == MOUSE_BUTTON_LEFT:
 		_restore_pet()
 	else:
-		_open_context_menu_at(screen_pos)
+		_open_stage_panel_at(screen_pos)
+
+
+func _on_menu_button_pressed() -> void:
+	if _stage_panel.visible:
+		_stage_panel.hide()
+		return
+	if Time.get_ticks_msec() - _panel_hidden_msec < MENU_REOPEN_GUARD_MSEC:
+		return
+	var vp_size := get_viewport().get_visible_rect().size
+	var win := get_window()
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
+		_open_stage_panel_at(DisplayServer.mouse_get_position())
+		return
+	var dpi_ratio := Vector2(win.size) / vp_size
+	var rect := _menu_button.get_global_rect()
+	var screen_rect := Rect2i(
+		win.position + Vector2i((rect.position * dpi_ratio).round()),
+		Vector2i((rect.size * dpi_ratio).round())
+	)
+	_open_stage_panel_near(screen_rect)
+
+
+func _open_stage_panel_at(screen_pos: Vector2i) -> void:
+	_open_stage_panel_near(Rect2i(screen_pos, Vector2i.ONE))
+
+
+func _open_stage_panel_near(anchor_rect: Rect2i) -> void:
+	_sync_stage_panel()
+	_stage_panel.popup_near(anchor_rect)
+
+
+func _sync_stage_panel() -> void:
+	_stage_panel.sync_state({
+		"today": _store.get_today_count(),
+		"total": _store.total,
+		"stage_mode": _store.stage_mode,
+		"model_scale": _store.model_scale,
+		"target_fps": _store.target_fps,
+		"always_on_top": _store.always_on_top,
+		"drag_enabled": _store.drag_enabled,
+		"show_effects": _store.show_effects,
+		"count_all_buttons": _store.count_all_buttons,
+		"snap_to_bottom": _store.snap_to_bottom,
+		"auto_hide_counter": _store.auto_hide_counter,
+		"has_view_angle": _store.has_view_angle(_current_model_key, _animator.mode),
+		"has_tray": _tray_icon != null,
+		"quiet": _quiet,
+		"hook_state": _hook_state,
+	})
 
 
 func _set_quiet(enabled: bool) -> void:
@@ -340,21 +556,24 @@ func _set_quiet(enabled: bool) -> void:
 	_counter_pulse = 0.0
 	_toast_remaining = 0.0
 	_toast_label.hide()
+	_vfx_layer.clear_all()
 	_pet_pivot.visible = not enabled
 	_pet_pivot.process_mode = Node.PROCESS_MODE_DISABLED if enabled else Node.PROCESS_MODE_INHERIT
 	_pet_stage.visible = not enabled
 	_hud_layer.visible = not enabled
 	get_window().disable_3d = enabled
-	var menu_index := _context_menu.get_item_index(MenuId.TOGGLE_QUIET)
 	if enabled:
-		_context_menu.set_item_text(menu_index, "恢复桌宠")
 		_tray_icon.tooltip = "DeskGhost 安静模式 · 左键恢复"
 		_hit_region.clear(get_window())
 	else:
-		_context_menu.set_item_text(menu_index, "安静模式")
-		_tray_icon.tooltip = "VRM 桌面宠物（点击计数）"
-		_refresh_counter_labels()
+		_tray_icon.tooltip = "DeskGhost · 小云演出台"
+		_hud_idle_sec = 0.0
+		_hud_bar.visible = true
+		_hud_bar.modulate.a = 1.0
+		_refresh_counter_ui()
 		_queue_hit_region()
+	if _stage_panel.visible:
+		_sync_stage_panel()
 
 
 func _restore_pet() -> void:
@@ -363,25 +582,6 @@ func _restore_pet() -> void:
 	_set_quiet(false)
 	if get_window().mode == Window.MODE_MINIMIZED:
 		get_window().mode = Window.MODE_WINDOWED
-
-
-func _open_context_menu_at(screen_pos: Vector2i) -> void:
-	_update_stage_menu_checks()
-	var toggle_idx := _context_menu.get_item_index(MenuId.TOGGLE_ALL_BUTTONS)
-	_context_menu.set_item_checked(toggle_idx, _store.count_all_buttons)
-	var reset_angle_idx := _context_menu.get_item_index(MenuId.RESET_VIEW_ANGLE)
-	if reset_angle_idx >= 0:
-		_context_menu.set_item_disabled(reset_angle_idx, not _store.has_view_angle(_current_model_key, _animator.mode))
-	_context_menu.reset_size()
-	_context_menu.position = screen_pos
-	_context_menu.popup()
-
-
-func _update_stage_menu_checks() -> void:
-	for entry in STAGE_MENU_ITEMS:
-		var idx := _context_menu.get_item_index(int(entry["id"]))
-		if idx >= 0:
-			_context_menu.set_item_checked(idx, str(entry["mode"]) == _store.stage_mode)
 
 
 func set_stage_mode(mode: String, persist: bool = true) -> void:
@@ -399,7 +599,7 @@ func set_stage_mode(mode: String, persist: bool = true) -> void:
 	if persist:
 		_store.set_window_position(get_window().position)
 		_store.set_stage_mode(target)
-	_update_stage_menu_checks()
+	_refresh_counter_ui()
 	_queue_hit_region()
 
 
@@ -411,6 +611,8 @@ func set_view_angle(angle_deg: Vector2, persist: bool = false) -> void:
 		if not _store.has_view_angle(_current_model_key, _animator.mode):
 			_current_view_angle = Vector2.ZERO
 			_fit_camera()
+		if _stage_panel.visible:
+			_sync_stage_panel()
 		_queue_hit_region()
 
 
@@ -419,40 +621,10 @@ func _reset_current_view_angle() -> void:
 	_current_view_angle = Vector2.ZERO
 	_store.reset_view_angle(_current_model_key, _animator.mode)
 	_fit_camera()
+	if _stage_panel.visible:
+		_sync_stage_panel()
 	_queue_hit_region()
 	_show_toast("已重置当前场景角度")
-
-
-func _on_menu_item_selected(id: int) -> void:
-	match id:
-		MenuId.MODE_IDLE:
-			set_stage_mode("idle")
-		MenuId.MODE_SING:
-			set_stage_mode("sing")
-		MenuId.MODE_KEYBOARD:
-			set_stage_mode("keyboard")
-		MenuId.MODE_DRUMS:
-			set_stage_mode("drums")
-		MenuId.LOAD_VRM:
-			_file_dialog.popup_centered_ratio(0.6)
-		MenuId.TOGGLE_ALL_BUTTONS:
-			_store.set_count_all_buttons(not _store.count_all_buttons)
-			_show_toast("已切换为：统计左/右/中键" if _store.count_all_buttons else "已切换为：仅统计左键")
-		MenuId.RESET_SCALE:
-			_set_zoom(1.0)
-		MenuId.RESET_VIEW_ANGLE:
-			_reset_current_view_angle()
-		MenuId.RESET_TODAY:
-			_store.reset_today()
-			_refresh_counter_labels()
-			_show_toast("今日计数已归零")
-		MenuId.OPEN_DATA_DIR:
-			OS.shell_open(ProjectSettings.globalize_path("user://"))
-		MenuId.TOGGLE_QUIET:
-			_set_quiet(not _quiet)
-		MenuId.QUIT:
-			_shutdown()
-			get_tree().quit()
 
 
 func _load_initial_model() -> void:
@@ -522,13 +694,18 @@ func _mount_model(model: Node3D, model_path: String = "") -> void:
 		_model_bounds = VrmLoader.compute_local_bounds(model)
 	_current_view_angle = _clamp_view_angle(_animator.mode, _store.get_view_angle(_current_model_key, _animator.mode))
 	_fit_camera()
+	_refresh_counter_ui()
 	_queue_hit_region()
 
 
-func _set_zoom(value: float) -> void:
+func _set_zoom(value: float, immediate: bool = false) -> void:
 	_store.set_model_scale(value)
 	_layout_window(_animator.mode, true)
 	_store.set_window_position(get_window().position)
+	if immediate:
+		_store.flush()
+	if _stage_panel.visible:
+		_sync_stage_panel()
 	_queue_hit_region()
 
 
@@ -557,7 +734,10 @@ func _layout_window(mode: String, preserve_bottom: bool) -> void:
 		position += Vector2i(resize.x / 2, resize.y)
 	elif not saved_position or not usable.intersects(old_rect):
 		position = usable.end - target - Vector2i.ONE * SCREEN_MARGIN_PX
-	win.position = position.clamp(usable.position, usable.end - target)
+	position = position.clamp(usable.position, usable.end - target)
+	if preserve_bottom and _store.snap_to_bottom and (usable.end.y - (position.y + target.y)) <= SNAP_BOTTOM_THRESHOLD_PX:
+		position.y = usable.end.y - target.y
+	win.position = position
 
 
 func _find_screen_for_rect(rect: Rect2i) -> int:
@@ -674,19 +854,44 @@ func _compute_look_target() -> Vector2:
 	return Vector2((delta.x / LOOK_RANGE_X_PX) * facing, delta.y / LOOK_RANGE_Y_PX)
 
 
+func _compute_vfx_anchor(canvas_size: Vector2) -> Vector2:
+	var head_world := _animator.get_head_world_position()
+	if _camera.is_position_behind(head_world):
+		return Vector2(canvas_size.x * 0.5, canvas_size.y * 0.34)
+	return _camera.unproject_position(head_world) + Vector2(0.0, -8.0)
+
+
 func _on_global_click(button_code: String) -> void:
 	if not _owns_state or not _store.record_click(button_code):
 		return
+	var now_key := ClickStore.today_key()
+	if now_key != _last_date_key:
+		_last_date_key = now_key
+		_current_tier_index = 0
+	var today := _store.get_today_count()
+	var next_tier := StageTheme.get_tier_index(today)
+	var leveled_up := next_tier > _current_tier_index
+	_current_tier_index = next_tier
 	if _quiet:
+		if _stage_panel.visible:
+			_sync_stage_panel()
 		return
-	_last_date_key = ClickStore.today_key()
-	_refresh_counter_labels()
+	_refresh_counter_ui()
 	_counter_pulse = 1.0
 	_animator.trigger_click(button_code)
 	if _pet_stage != null:
 		_pet_stage.trigger_click()
 	if _current_model != null and _current_model.has_method("on_click_tap"):
 		_current_model.call("on_click_tap")
+	if _store.show_effects:
+		var canvas := Vector2(get_window().content_scale_size)
+		var anchor := _compute_vfx_anchor(canvas)
+		_vfx_layer.spawn_click(anchor, canvas, _animator.mode, _current_tier_index)
+		if leveled_up:
+			_vfx_layer.spawn_tier_up(anchor, canvas, _current_tier_index)
+	if leveled_up:
+		var tier := StageTheme.get_tier_info(_current_tier_index)
+		_show_toast("解锁今日阶段 · " + str(tier["title"]), 3.2, tier["accent"] as Color)
 
 
 func _on_global_key() -> void:
@@ -705,34 +910,60 @@ func _on_hook_status_changed(ready: bool, message: String) -> void:
 			OS.alert(message, "DeskGhost 启动失败")
 		get_tree().quit(1)
 		return
-	if ready:
-		_dot_style.bg_color = Color(0.29, 0.87, 0.50, 1.0)
-		_counter_panel.tooltip_text = "全局点击监听已就绪 | 左键拖动 · 右键拖动旋转 · 滚轮缩放 · 右键轻点菜单"
+	_hook_state = "ready" if ready else "error"
+	_hook_message = message
+	_apply_accent_colors(_display_accent)
+	_refresh_counter_tooltip()
+	if not ready and not message.is_empty():
+		_show_toast(message, 4.5, StageTheme.STATUS_ERROR)
+	if _stage_panel.visible:
+		_sync_stage_panel()
+
+
+func _refresh_counter_ui() -> void:
+	var today := _store.get_today_count()
+	var mode := _animator.mode if _current_model != null else _store.stage_mode
+	var metric := StageTheme.get_metric_word(mode)
+	var tier := StageTheme.get_tier_info(_current_tier_index)
+	_tier_icon.texture = StageTheme.load_icon(str(tier["icon"]))
+	_tier_icon.visible = _tier_icon.texture != null
+	_metric_label.text = "%s +%s" % [metric, StageTheme.format_int(today)]
+	var seg_progress := StageTheme.get_tier_segment_progress(today)
+	_progress_fill.anchor_right = seg_progress
+	_progress_fill.visible = seg_progress > 0.001
+	_refresh_counter_tooltip()
+	if _stage_panel.visible:
+		_sync_stage_panel()
+
+
+func _refresh_counter_tooltip() -> void:
+	var today := _store.get_today_count()
+	var mode := _animator.mode if _current_model != null else _store.stage_mode
+	var metric := StageTheme.get_metric_word(mode)
+	var tier := StageTheme.get_tier_info(_current_tier_index)
+	var status_line := "监听中"
+	if _hook_state == "starting":
+		status_line = "正在启动全局点击监听…"
+	elif _hook_state == "error":
+		status_line = _hook_message if not _hook_message.is_empty() else "全局点击监听已断开"
+	var tier_line := "阶段：%s" % str(tier["title"])
+	if _current_tier_index < StageTheme.TIERS.size() - 1:
+		var next_tier := StageTheme.get_tier_info(_current_tier_index + 1)
+		var remain := int(next_tier["threshold"]) - today
+		tier_line += "（还差 %s 解锁「%s」）" % [StageTheme.format_int(remain), str(next_tier["title"])]
 	else:
-		_dot_style.bg_color = Color(0.97, 0.44, 0.44, 1.0)
-		_counter_panel.tooltip_text = message
-		if not message.is_empty():
-			_show_toast(message, 4.5)
+		tier_line += "（今日已满阶）"
+	_counter_panel.tooltip_text = "今日%s +%s · 累计 %s\n%s\n%s | 左键拖动 · 右键拖动旋转 · 滚轮缩放 · 右键轻点控制台" % [
+		metric,
+		StageTheme.format_int(today),
+		StageTheme.format_int(_store.total),
+		tier_line,
+		status_line,
+	]
 
 
-func _refresh_counter_labels() -> void:
-	_today_value.text = _format_int(_store.get_today_count())
-	_total_value.text = _format_int(_store.total)
-
-
-static func _format_int(value: int) -> String:
-	var s := str(maxi(0, value))
-	var out := ""
-	var count := 0
-	for i in range(s.length() - 1, -1, -1):
-		if count > 0 and count % 3 == 0:
-			out = "," + out
-		out = s[i] + out
-		count += 1
-	return out
-
-
-func _show_toast(message: String, duration: float = 2.5) -> void:
+func _show_toast(message: String, duration: float = 2.5, accent: Color = StageTheme.RIM_BASE) -> void:
+	_toast_style.border_color = StageTheme.RIM_BASE.lerp(Color(accent.r, accent.g, accent.b, 0.65), 0.65)
 	_toast_label.text = message
 	_toast_label.visible = true
 	_toast_remaining = duration

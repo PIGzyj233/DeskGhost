@@ -35,6 +35,8 @@
 | `scripts/placeholder_pet.gd` | 无 `.vrm` 或加载失败时的内置 Q 版 3D 占位宠与双爪交替点击反馈 |
 | `native/GlobalClickHook.cs` | 独立消息循环 `WH_MOUSE_LL` 鼠标钩子源码（`build_hook.ps1` 编译至 `native/GlobalClickHook.exe`） |
 | `models/` | 运行时自动扫描目录（按文件名加载首个 `.vrm`）；默认内置 CC-BY 示例 `Godette_vrm_v4.vrm` |
+| `assets/reference/` | 2D 概念定妆、正交四视图、表情特写与卡通道具透明 PNG 参考资产包（含 `.gdignore` 与 `ASSET_MANIFEST.md`） |
+| `docs/CARTOON_3D_ASSET_WORKFLOW.md` | 真实参考图 → 2D 正交/细节参考图 → 卡通 3D 建模数字资产的可重复工作流规范（视图、细节、提示词与质检 SOP） |
 | `addons/vrm/`、`addons/Godot-MToon-Shader/` | 上游 `V-Sekai/godot-vrm`（`master`）插件源码 |
 
 ## 4. 硬性约束与已踩坑（改代码前必看）

@@ -224,6 +224,10 @@ namespace VrmDesktopPet
             {
                 // The window style also prevents registration when Explorer is restarted.
             }
+            catch (NotImplementedException)
+            {
+                // .NET projects COM E_NOTIMPL from ITaskbarList.HrInit() to NotImplementedException.
+            }
             finally
             {
                 if (taskbar != null)
